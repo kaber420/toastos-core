@@ -66,6 +66,10 @@ type SystemService interface {
 	SystemShutdown() error
 	GetSystemEntry() string
 	GenreateSystemEntry()
+	GetHostNetworkFeatures() model.HostNetworkFeatures
+	UpdateHostNetworkFeatures(req model.UpdateHostNetworkFeaturesReq) (model.HostNetworkFeatures, int, error)
+	GetNetInterfacesConfig() ([]model.NetInterfaceConfig, error)
+	UpdateNetInterfaceConfig(req model.UpdateNetInterfaceConfigReq) (model.NetInterfaceConfig, error)
 }
 type systemService struct{}
 
@@ -550,6 +554,224 @@ func (s *systemService) SystemShutdown() error {
 		return err
 	}
 	return nil
+}
+
+func isPort53UsedByContainer() bool {
+	// Verificar contenedores Docker con puerto 53 publicado
+	out, err := command.OnlyExec("docker ps --filter \"publish=53\" --format \"{{.ID}}\" 2>/dev/null")
+	if err == nil && strings.TrimSpace(out) != "" {
+		return true
+	}
+	// Verificar si hay procesos escuchando en :53 que no sean systemd-resolve
+	out, err = command.OnlyExec("ss -luntp 2>/dev/null | grep -E \":53 \" | grep -v \"systemd-resolve\"")
+	if err == nil && strings.TrimSpace(out) != "" {
+		return true
+	}
+	return false
+}
+
+func (s *systemService) GetHostNetworkFeatures() model.HostNetworkFeatures {
+	res := model.HostNetworkFeatures{}
+
+	if out, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetPort53Status"); err == nil {
+		res.Port53Free = strings.TrimSpace(out) == "true"
+	}
+	res.Port53InUseByContainer = isPort53UsedByContainer()
+
+	if out, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetIpForwardStatus"); err == nil {
+		res.IPForward = strings.TrimSpace(out) == "true"
+	}
+	if out, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetBbrStatus"); err == nil {
+		res.BBREnabled = strings.TrimSpace(out) == "true"
+	}
+
+	return res
+}
+
+func (s *systemService) UpdateHostNetworkFeatures(req model.UpdateHostNetworkFeaturesReq) (model.HostNetworkFeatures, int, error) {
+	if req.Port53Free != nil {
+		if !*req.Port53Free && isPort53UsedByContainer() {
+			return s.GetHostNetworkFeatures(), 409, errors.New("cannot restore systemd-resolved DNS stub: port 53 is currently occupied by an active container or service")
+		}
+		stateStr := "false"
+		if *req.Port53Free {
+			stateStr = "true"
+		}
+		if _, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;SetPort53State " + stateStr); err != nil {
+			return s.GetHostNetworkFeatures(), 500, err
+		}
+	}
+
+	if req.IPForward != nil {
+		stateStr := "false"
+		if *req.IPForward {
+			stateStr = "true"
+		}
+		if _, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;SetIpForwardState " + stateStr); err != nil {
+			return s.GetHostNetworkFeatures(), 500, err
+		}
+	}
+
+	return s.GetHostNetworkFeatures(), 200, nil
+}
+
+func (s *systemService) GetNetInterfacesConfig() ([]model.NetInterfaceConfig, error) {
+	physicalNets := s.GetNet(true)
+	configs := make([]model.NetInterfaceConfig, 0, len(physicalNets))
+
+	for _, iface := range physicalNets {
+		iface = strings.TrimSpace(iface)
+		if iface == "" {
+			continue
+		}
+		out, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetNetInterfaceConfig " + iface)
+		if err != nil {
+			logger.Error("GetNetInterfaceConfig error", zap.String("iface", iface), zap.Error(err))
+			continue
+		}
+		// Formato: mode|ip_cidr|gateway|dns|mac
+		parts := strings.Split(strings.TrimSpace(out), "|")
+		cfg := model.NetInterfaceConfig{
+			Interface: iface,
+			Mode:      "dhcp",
+		}
+		if len(parts) >= 1 && parts[0] != "" {
+			cfg.Mode = parts[0]
+		}
+		if len(parts) >= 2 && parts[1] != "" {
+			ipCidr := parts[1]
+			if strings.Contains(ipCidr, "/") {
+				ipParts := strings.Split(ipCidr, "/")
+				cfg.IPAddress = ipParts[0]
+				if prefixLen, err := strconv.Atoi(ipParts[1]); err == nil {
+					cfg.CIDR = prefixLen
+					cfg.SubnetMask = net2.IP(net2.CIDRMask(prefixLen, 32)).String()
+				}
+			} else {
+				cfg.IPAddress = ipCidr
+			}
+		}
+		if len(parts) >= 3 {
+			cfg.Gateway = parts[2]
+		}
+		if len(parts) >= 4 {
+			cfg.DNS = parts[3]
+		}
+		if len(parts) >= 5 {
+			cfg.MAC = parts[4]
+		}
+		configs = append(configs, cfg)
+	}
+
+	return configs, nil
+}
+
+func (s *systemService) UpdateNetInterfaceConfig(req model.UpdateNetInterfaceConfigReq) (model.NetInterfaceConfig, error) {
+	req.Interface = strings.TrimSpace(req.Interface)
+	req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
+
+	if req.Interface == "" {
+		return model.NetInterfaceConfig{}, errors.New("interface name cannot be empty")
+	}
+
+	// Whitelist estricta contra interfaces físicas detectadas
+	physicalNets := s.GetNet(true)
+	valid := false
+	for _, iface := range physicalNets {
+		if iface == req.Interface {
+			valid = true
+			break
+		}
+	}
+	if !valid {
+		return model.NetInterfaceConfig{}, fmt.Errorf("interface %s is not a recognized physical network interface", req.Interface)
+	}
+
+	if req.Mode != "dhcp" && req.Mode != "static" {
+		return model.NetInterfaceConfig{}, fmt.Errorf("invalid mode %s: must be 'dhcp' or 'static'", req.Mode)
+	}
+
+	if req.Mode == "dhcp" {
+		if _, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;SetNetInterfaceDHCP " + req.Interface); err != nil {
+			return model.NetInterfaceConfig{}, err
+		}
+	} else {
+		// Validar IPAddress
+		req.IPAddress = strings.TrimSpace(req.IPAddress)
+		ip := net2.ParseIP(req.IPAddress)
+		if ip == nil || ip.To4() == nil {
+			return model.NetInterfaceConfig{}, fmt.Errorf("invalid IPv4 address: %s", req.IPAddress)
+		}
+
+		// Validar SubnetMask / CIDR
+		req.SubnetMask = strings.TrimSpace(req.SubnetMask)
+		cidr := 24
+		if req.SubnetMask != "" {
+			trimmedMask := strings.TrimPrefix(req.SubnetMask, "/")
+			if prefix, err := strconv.Atoi(trimmedMask); err == nil && prefix >= 1 && prefix <= 32 {
+				cidr = prefix
+			} else {
+				maskIP := net2.ParseIP(req.SubnetMask)
+				if maskIP != nil && maskIP.To4() != nil {
+					mask := net2.IPMask(maskIP.To4())
+					ones, bits := mask.Size()
+					if bits == 32 && ones > 0 {
+						cidr = ones
+					} else {
+						return model.NetInterfaceConfig{}, fmt.Errorf("invalid subnet mask: %s", req.SubnetMask)
+					}
+				} else {
+					return model.NetInterfaceConfig{}, fmt.Errorf("invalid subnet mask or CIDR: %s", req.SubnetMask)
+				}
+			}
+		}
+
+		// Validar Gateway
+		req.Gateway = strings.TrimSpace(req.Gateway)
+		if req.Gateway != "" {
+			gwIP := net2.ParseIP(req.Gateway)
+			if gwIP == nil || gwIP.To4() == nil {
+				return model.NetInterfaceConfig{}, fmt.Errorf("invalid gateway IP address: %s", req.Gateway)
+			}
+		}
+
+		// Validar DNS
+		req.DNS = strings.TrimSpace(req.DNS)
+		if req.DNS != "" {
+			dnsList := strings.FieldsFunc(req.DNS, func(r rune) bool {
+				return r == ',' || r == ' ' || r == ';'
+			})
+			for _, d := range dnsList {
+				d = strings.TrimSpace(d)
+				if d == "" {
+					continue
+				}
+				if net2.ParseIP(d) == nil {
+					return model.NetInterfaceConfig{}, fmt.Errorf("invalid DNS IP address: %s", d)
+				}
+			}
+		}
+
+		ipCidr := fmt.Sprintf("%s/%d", req.IPAddress, cidr)
+		cmd := fmt.Sprintf("source %s/helper.sh ;SetNetInterfaceStatic %s %s %s %s",
+			config.AppInfo.ShellPath, req.Interface, ipCidr, req.Gateway, req.DNS)
+		if _, err := command.OnlyExec(cmd); err != nil {
+			return model.NetInterfaceConfig{}, err
+		}
+	}
+
+	// Retornar configuración actual de la interfaz
+	configs, err := s.GetNetInterfacesConfig()
+	if err != nil {
+		return model.NetInterfaceConfig{}, err
+	}
+	for _, cfg := range configs {
+		if cfg.Interface == req.Interface {
+			return cfg, nil
+		}
+	}
+
+	return model.NetInterfaceConfig{Interface: req.Interface, Mode: req.Mode}, nil
 }
 
 func NewSystemService() SystemService {

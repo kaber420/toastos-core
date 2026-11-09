@@ -357,3 +357,172 @@ MountCIFS(){
 UDEVILUmount(){
   $sudo_cmd udevil umount -f $1
 }
+
+# ============================================================================
+# NetBee Host Network Management (Drop-in Reversible Functions)
+# ============================================================================
+
+# $1: interface name (e.g. eth0, end0)
+# Output format: mode|ip_cidr|gateway|dns|mac
+GetNetInterfaceConfig() {
+  local iface="$1"
+  local mode="dhcp"
+  if [ -f "/etc/systemd/network/05-netbee-${iface}.network" ]; then
+    mode="static"
+  fi
+
+  local ip_cidr
+  ip_cidr=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | awk '{print $4}' | head -n 1)
+
+  local gateway
+  gateway=$(ip -4 route show default dev "${iface}" 2>/dev/null | awk '{print $3}' | head -n 1)
+  if [ -z "${gateway}" ] && [ -f "/etc/systemd/network/05-netbee-${iface}.network" ]; then
+    gateway=$(grep -E '^Gateway=' "/etc/systemd/network/05-netbee-${iface}.network" | cut -d'=' -f2 | head -n 1)
+  fi
+
+  local dns=""
+  if command -v resolvectl >/dev/null 2>&1; then
+    dns=$(resolvectl dns "${iface}" 2>/dev/null | sed -E 's/^Link [0-9]+ \([^)]+\): ?//' | tr ' ' ',')
+  fi
+  if [ -z "${dns}" ] && [ -f "/etc/systemd/network/05-netbee-${iface}.network" ]; then
+    dns=$(grep -E '^DNS=' "/etc/systemd/network/05-netbee-${iface}.network" | cut -d'=' -f2 | paste -sd ',' -)
+  fi
+  if [ -z "${dns}" ] && [ -f "/run/systemd/resolve/resolv.conf" ]; then
+    dns=$(awk '/^nameserver/ {print $2}' /run/systemd/resolve/resolv.conf | paste -sd ',' -)
+  fi
+
+  local mac=""
+  if [ -f "/sys/class/net/${iface}/address" ]; then
+    mac=$(cat "/sys/class/net/${iface}/address")
+  fi
+
+  echo "${mode}|${ip_cidr}|${gateway}|${dns}|${mac}"
+}
+
+# $1: interface
+# $2: ip_cidr (e.g. 192.168.66.200/24)
+# $3: gateway (e.g. 192.168.66.1)
+# $4: dns comma/space separated (e.g. "192.168.66.1,1.1.1.1")
+SetNetInterfaceStatic() {
+  ((EUID)) && sudo_cmd="sudo"
+  local iface="$1"
+  local ip_cidr="$2"
+  local gateway="$3"
+  local dns_raw="$4"
+  local net_file="/etc/systemd/network/05-netbee-${iface}.network"
+
+  $sudo_cmd mkdir -p /etc/systemd/network
+
+  {
+    echo "[Match]"
+    echo "Name=${iface}"
+    echo ""
+    echo "[Network]"
+    echo "DHCP=no"
+    echo "Address=${ip_cidr}"
+    if [ -n "${gateway}" ]; then
+      echo "Gateway=${gateway}"
+    fi
+    if [ -n "${dns_raw}" ]; then
+      for d in $(echo "${dns_raw}" | tr ',' ' '); do
+        echo "DNS=${d}"
+      done
+    fi
+    echo "IPv6AcceptRA=yes"
+  } | $sudo_cmd tee "${net_file}" >/dev/null
+
+  $sudo_cmd chmod 644 "${net_file}"
+  $sudo_cmd networkctl reload && $sudo_cmd networkctl reconfigure "${iface}"
+}
+
+# $1: interface
+SetNetInterfaceDHCP() {
+  ((EUID)) && sudo_cmd="sudo"
+  local iface="$1"
+  local net_file="/etc/systemd/network/05-netbee-${iface}.network"
+
+  if [ -f "${net_file}" ]; then
+    $sudo_cmd rm -f "${net_file}"
+  fi
+  $sudo_cmd networkctl reload && $sudo_cmd networkctl reconfigure "${iface}"
+}
+
+# Returns "true" if port 53 is free (stub disabled), "false" if systemd-resolve occupies port 53
+GetPort53Status() {
+  if ss -luntp 2>/dev/null | grep -qE ":53 .*systemd-resolve"; then
+    echo "false"
+  else
+    echo "true"
+  fi
+}
+
+# $1: "true" (free port 53) | "false" (restore systemd-resolved stub)
+SetPort53State() {
+  ((EUID)) && sudo_cmd="sudo"
+  local state="$1"
+  local dropin_dir="/etc/systemd/resolved.conf.d"
+  local dropin_file="${dropin_dir}/netbee-dns.conf"
+
+  if [ "${state}" == "true" ]; then
+    $sudo_cmd mkdir -p "${dropin_dir}"
+    printf "[Resolve]\nDNSStubListener=no\n" | $sudo_cmd tee "${dropin_file}" >/dev/null
+    $sudo_cmd chmod 644 "${dropin_file}"
+    if [ -L "/etc/resolv.conf" ] || [ -f "/etc/resolv.conf" ]; then
+      $sudo_cmd ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
+    fi
+    $sudo_cmd systemctl restart systemd-resolved
+  else
+    if [ -f "${dropin_file}" ]; then
+      $sudo_cmd rm -f "${dropin_file}"
+    fi
+    if [ -e "/run/systemd/resolve/stub-resolv.conf" ]; then
+      $sudo_cmd ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+    fi
+    $sudo_cmd systemctl restart systemd-resolved
+  fi
+}
+
+GetIpForwardStatus() {
+  local val
+  val=$(sysctl -n net.ipv4.ip_forward 2>/dev/null)
+  if [ "${val}" == "1" ]; then
+    echo "true"
+  else
+    echo "false"
+  fi
+}
+
+GetBbrStatus() {
+  local val
+  val=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)
+  if [ "${val}" == "bbr" ]; then
+    echo "true"
+  else
+    echo "false"
+  fi
+}
+
+# $1: "true" | "false"
+SetIpForwardState() {
+  ((EUID)) && sudo_cmd="sudo"
+  local state="$1"
+  local sysctl_file="/etc/sysctl.d/99-netbee-network.conf"
+
+  if [ "${state}" == "true" ]; then
+    $sudo_cmd mkdir -p /etc/sysctl.d
+    {
+      echo "net.ipv4.ip_forward = 1"
+      echo "net.core.default_qdisc = fq"
+      echo "net.ipv4.tcp_congestion_control = bbr"
+    } | $sudo_cmd tee "${sysctl_file}" >/dev/null
+    $sudo_cmd chmod 644 "${sysctl_file}"
+    $sudo_cmd sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+    $sudo_cmd sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1
+    $sudo_cmd sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1
+  else
+    if [ -f "${sysctl_file}" ]; then
+      $sudo_cmd rm -f "${sysctl_file}"
+    fi
+    $sudo_cmd sysctl -w net.ipv4.ip_forward=0 >/dev/null 2>&1
+  fi
+}

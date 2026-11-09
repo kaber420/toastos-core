@@ -383,3 +383,79 @@ func GetSystemEntry(ctx echo.Context) error {
 	}
 	return ctx.JSON(http.StatusOK, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: str})
 }
+
+func GetSystemNetworkConfig(ctx echo.Context) error {
+	configs, err := service.MyService.System().GetNetInterfacesConfig()
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, model.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    configs,
+	})
+}
+
+func PutSystemNetworkConfig(ctx echo.Context) error {
+	var req model.UpdateNetInterfaceConfigReq
+	if err := ctx.Bind(&req); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	updated, err := service.MyService.System().UpdateNetInterfaceConfig(req)
+	if err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    updated,
+	})
+}
+
+func GetSystemNetworkFeatures(ctx echo.Context) error {
+	features := service.MyService.System().GetHostNetworkFeatures()
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    features,
+	})
+}
+
+func PutSystemNetworkFeatures(ctx echo.Context) error {
+	var req model.UpdateHostNetworkFeaturesReq
+	if err := ctx.Bind(&req); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	features, statusCode, err := service.MyService.System().UpdateHostNetworkFeatures(req)
+	if err != nil {
+		if statusCode == http.StatusConflict {
+			return ctx.JSON(http.StatusConflict, model.Result{
+				Success: http.StatusConflict,
+				Message: err.Error(),
+				Data:    features,
+			})
+		}
+		return ctx.JSON(http.StatusInternalServerError, model.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+			Data:    features,
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    features,
+	})
+}

@@ -98,6 +98,10 @@ func InitV1Router() http.Handler {
 			v1SysGroup.GET("/proxy", v1.GetSystemProxy)
 			v1SysGroup.PUT("/state/:state", v1.PutSystemState)
 			v1SysGroup.GET("/entry", v1.GetSystemEntry)
+			v1SysGroup.GET("/network-config", v1.GetSystemNetworkConfig)
+			v1SysGroup.PUT("/network-config", v1.PutSystemNetworkConfig)
+			v1SysGroup.GET("/network-features", v1.GetSystemNetworkFeatures)
+			v1SysGroup.PUT("/network-features", v1.PutSystemNetworkFeatures)
 		}
 		v1PortGroup := v1Group.Group("/port")
 		v1PortGroup.Use()
