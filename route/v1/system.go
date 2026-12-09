@@ -200,7 +200,8 @@ func GetSystemHardwareInfo(ctx echo.Context) error {
 // @Success 200 {string} string "ok"
 // @Router /sys/utilization [get]
 func GetSystemUtilization(ctx echo.Context) error {
-	data := service.Utilization.GetSnapshot()
+	fields := service.ParseFields(ctx.QueryParam("fields"))
+	data := service.FilterUtilizationMap(service.Utilization.GetSnapshot(), fields)
 	return ctx.JSON(common_err.SUCCESS, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: data})
 }
 
@@ -213,6 +214,8 @@ func GetSystemUtilizationStream(ctx echo.Context) error {
 		return ctx.String(http.StatusInternalServerError, "streaming unsupported")
 	}
 
+	fields := service.ParseFields(ctx.QueryParam("fields"))
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -222,7 +225,7 @@ func GetSystemUtilizationStream(ctx echo.Context) error {
 	id, ch, initial := service.Utilization.Subscribe()
 	defer service.Utilization.Unsubscribe(id)
 
-	if _, err := fmt.Fprintf(w, "event: utilization\ndata: %s\n\n", initial); err != nil {
+	if _, err := fmt.Fprintf(w, "event: utilization\ndata: %s\n\n", service.FilterUtilizationPayload(initial, fields)); err != nil {
 		return nil
 	}
 	flusher.Flush()
@@ -236,7 +239,7 @@ func GetSystemUtilizationStream(ctx echo.Context) error {
 			if !open {
 				return nil
 			}
-			if _, err := fmt.Fprintf(w, "event: utilization\ndata: %s\n\n", payload); err != nil {
+			if _, err := fmt.Fprintf(w, "event: utilization\ndata: %s\n\n", service.FilterUtilizationPayload(payload, fields)); err != nil {
 				return nil
 			}
 			flusher.Flush()

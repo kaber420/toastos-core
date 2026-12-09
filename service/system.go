@@ -81,12 +81,14 @@ type SystemService interface {
 	LeaveZeroTierNetwork(networkID string) (model.ZeroTierStatus, error)
 }
 type systemService struct {
-	cpuInfoOnce  sync.Once
-	cpuInfo      []cpu.InfoStat
-	cpuCoreOnce  sync.Once
-	cpuCoreNum   int
-	cpuModelOnce sync.Once
-	cpuModel     string
+	cpuInfoOnce    sync.Once
+	cpuInfo        []cpu.InfoStat
+	cpuCoreOnce    sync.Once
+	cpuCoreNum     int
+	cpuModelOnce   sync.Once
+	cpuModel       string
+	deviceTreeOnce sync.Once
+	deviceTree     string
 }
 
 func (c *systemService) GetDeviceInfo() model.DeviceInfo {
@@ -257,11 +259,14 @@ func (c *systemService) CreateFile(path string) (int, error) {
 }
 
 func (c *systemService) GetDeviceTree() string {
-	if output, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetDeviceTree"); err != nil {
-		return ""
-	} else {
-		return output
-	}
+	c.deviceTreeOnce.Do(func() {
+		data, err := os.ReadFile("/proc/device-tree/model")
+		if err != nil {
+			return
+		}
+		c.deviceTree = strings.TrimSpace(strings.TrimRight(string(data), "\x00"))
+	})
+	return c.deviceTree
 }
 
 func (c *systemService) GetSysInfo() host.InfoStat {
@@ -456,11 +461,15 @@ func (s *systemService) UpdateAssist() {
 }
 
 func (s *systemService) GetTimeZone() string {
-	if output, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetTimeZone"); err != nil {
-		return ""
-	} else {
-		return output
+	if target, err := os.Readlink("/etc/localtime"); err == nil {
+		if idx := strings.Index(target, "zoneinfo/"); idx != -1 {
+			return strings.TrimSpace(target[idx+len("zoneinfo/"):])
+		}
 	}
+	if data, err := os.ReadFile("/etc/timezone"); err == nil {
+		return strings.TrimSpace(string(data))
+	}
+	return ""
 }
 
 func (s *systemService) GetSystemConfigDebug() []string {
@@ -614,33 +623,117 @@ func (s *systemService) SystemShutdown() error {
 	return nil
 }
 
+func inspectPort53Listeners() (systemdResolve bool, otherProcess bool) {
+	inodes := make(map[string]struct{})
+	files := []struct {
+		path  string
+		isTCP bool
+	}{
+		{"/proc/net/tcp", true},
+		{"/proc/net/tcp6", true},
+		{"/proc/net/udp", false},
+		{"/proc/net/udp6", false},
+	}
+
+	for _, f := range files {
+		data, err := os.ReadFile(f.path)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(string(data), "\n")
+		for i := 1; i < len(lines); i++ {
+			fields := strings.Fields(lines[i])
+			if len(fields) < 10 {
+				continue
+			}
+			localAddr := fields[1]
+			state := fields[3]
+			inode := fields[9]
+			colon := strings.LastIndex(localAddr, ":")
+			if colon < 0 || !strings.EqualFold(localAddr[colon+1:], "0035") {
+				continue
+			}
+			if f.isTCP && state != "0A" {
+				continue
+			}
+			if !f.isTCP && state != "07" {
+				continue
+			}
+			if inode != "" && inode != "0" {
+				inodes[inode] = struct{}{}
+			}
+		}
+	}
+
+	if len(inodes) == 0 {
+		return false, false
+	}
+
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false, true
+	}
+
+	matched := make(map[string]struct{}, len(inodes))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if len(name) == 0 || name[0] < '0' || name[0] > '9' {
+			continue
+		}
+		fdDir := filepath.Join("/proc", name, "fd")
+		fds, err := os.ReadDir(fdDir)
+		if err != nil {
+			continue
+		}
+		var procMatched bool
+		for _, fd := range fds {
+			link, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
+			if err != nil || !strings.HasPrefix(link, "socket:[") || !strings.HasSuffix(link, "]") {
+				continue
+			}
+			inode := link[len("socket:[") : len(link)-1]
+			if _, ok := inodes[inode]; ok {
+				matched[inode] = struct{}{}
+				procMatched = true
+			}
+		}
+		if procMatched {
+			commBytes, err := os.ReadFile(filepath.Join("/proc", name, "comm"))
+			comm := strings.TrimSpace(string(commBytes))
+			if err == nil && comm == "systemd-resolve" {
+				systemdResolve = true
+			} else {
+				otherProcess = true
+			}
+		}
+	}
+
+	if len(matched) < len(inodes) && !systemdResolve {
+		otherProcess = true
+	}
+	return systemdResolve, otherProcess
+}
+
 func isPort53UsedByContainer() bool {
-	// Verificar contenedores Docker con puerto 53 publicado
-	out, err := command.OnlyExec("docker ps --filter \"publish=53\" --format \"{{.ID}}\" 2>/dev/null")
-	if err == nil && strings.TrimSpace(out) != "" {
-		return true
-	}
-	// Verificar si hay procesos escuchando en :53 que no sean systemd-resolve
-	out, err = command.OnlyExec("ss -luntp 2>/dev/null | grep -E \":53 \" | grep -v \"systemd-resolve\"")
-	if err == nil && strings.TrimSpace(out) != "" {
-		return true
-	}
-	return false
+	_, other := inspectPort53Listeners()
+	return other
 }
 
 func (s *systemService) GetHostNetworkFeatures() model.HostNetworkFeatures {
 	res := model.HostNetworkFeatures{}
 
-	if out, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetPort53Status"); err == nil {
-		res.Port53Free = strings.TrimSpace(out) == "true"
-	}
-	res.Port53InUseByContainer = isPort53UsedByContainer()
+	systemdResolve, other := inspectPort53Listeners()
+	res.Port53Free = !systemdResolve
+	res.Port53InUseByContainer = other
 
-	if out, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetIpForwardStatus"); err == nil {
-		res.IPForward = strings.TrimSpace(out) == "true"
+	if data, err := os.ReadFile("/proc/sys/net/ipv4/ip_forward"); err == nil {
+		res.IPForward = strings.TrimSpace(string(data)) == "1"
 	}
-	if out, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetBbrStatus"); err == nil {
-		res.BBREnabled = strings.TrimSpace(out) == "true"
+	if data, err := os.ReadFile("/proc/sys/net/ipv4/tcp_congestion_control"); err == nil {
+		res.BBREnabled = strings.TrimSpace(string(data)) == "bbr"
 	}
 
 	return res
