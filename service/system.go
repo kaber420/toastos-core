@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/IceWhaleTech/CasaOS-Common/utils/command"
@@ -70,8 +71,23 @@ type SystemService interface {
 	UpdateHostNetworkFeatures(req model.UpdateHostNetworkFeaturesReq) (model.HostNetworkFeatures, int, error)
 	GetNetInterfacesConfig() ([]model.NetInterfaceConfig, error)
 	UpdateNetInterfaceConfig(req model.UpdateNetInterfaceConfigReq) (model.NetInterfaceConfig, error)
+	GetSystemRoutes() ([]model.SystemRoute, error)
+	AddSystemRoute(req model.RouteReq) ([]model.SystemRoute, error)
+	UpdateSystemRoute(req model.UpdateRouteReq) ([]model.SystemRoute, error)
+	DeleteSystemRoute(req model.RouteReq) ([]model.SystemRoute, error)
+	GetZeroTierStatus() model.ZeroTierStatus
+	SetZeroTierServiceState(running bool) (model.ZeroTierStatus, error)
+	JoinZeroTierNetwork(networkID string) (model.ZeroTierStatus, error)
+	LeaveZeroTierNetwork(networkID string) (model.ZeroTierStatus, error)
 }
-type systemService struct{}
+type systemService struct {
+	cpuInfoOnce  sync.Once
+	cpuInfo      []cpu.InfoStat
+	cpuCoreOnce  sync.Once
+	cpuCoreNum   int
+	cpuModelOnce sync.Once
+	cpuModel     string
+}
 
 func (c *systemService) GetDeviceInfo() model.DeviceInfo {
 	m := model.DeviceInfo{}
@@ -265,11 +281,14 @@ func (c *systemService) GetDiskInfo() *disk.UsageStat {
 }
 
 func (c *systemService) GetNetState(name string) string {
-	if output, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;CatNetCardState " + name); err != nil {
+	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "..") {
 		return ""
-	} else {
-		return output
 	}
+	data, err := os.ReadFile(filepath.Join("/sys/class/net", name, "operstate"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
 }
 
 func (c *systemService) GetDirPathOne(path string) (m model.Path) {
@@ -329,8 +348,26 @@ func (c *systemService) GetDirPath(path string) ([]model.Path, error) {
 }
 
 func (c *systemService) GetCpuInfo() []cpu.InfoStat {
-	info, _ := cpu.Info()
-	return info
+	c.cpuInfoOnce.Do(func() {
+		info, _ := cpu.Info()
+		c.cpuInfo = info
+	})
+	return c.cpuInfo
+}
+
+func (c *systemService) getCpuModel() string {
+	c.cpuModelOnce.Do(func() {
+		c.cpuModel = "arm"
+		if info := c.GetCpuInfo(); len(info) > 0 {
+			modelName := strings.ToLower(strings.TrimSpace(info[0].ModelName))
+			if strings.Contains(modelName, "intel") {
+				c.cpuModel = "intel"
+			} else if strings.Contains(modelName, "amd") {
+				c.cpuModel = "amd"
+			}
+		}
+	})
+	return c.cpuModel
 }
 
 func (c *systemService) GetMemInfo() map[string]interface{} {
@@ -352,8 +389,11 @@ func (c *systemService) GetCpuPercent() float64 {
 }
 
 func (c *systemService) GetCpuCoreNum() int {
-	count, _ := cpu.Counts(false)
-	return count
+	c.cpuCoreOnce.Do(func() {
+		count, _ := cpu.Counts(false)
+		c.cpuCoreNum = count
+	})
+	return c.cpuCoreNum
 }
 
 func (c *systemService) GetNetInfo() []net.IOCountersStat {
@@ -362,16 +402,34 @@ func (c *systemService) GetNetInfo() []net.IOCountersStat {
 }
 
 func (c *systemService) GetNet(physics bool) []string {
-	t := "1"
-	if physics {
-		t = "2"
+	virtualEntries, err := os.ReadDir("/sys/devices/virtual/net")
+	if err != nil {
+		return []string{}
+	}
+	if !physics {
+		names := make([]string, 0, len(virtualEntries))
+		for _, entry := range virtualEntries {
+			names = append(names, entry.Name())
+		}
+		return names
 	}
 
-	if output, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetNetCard " + t); err != nil {
-		return []string{}
-	} else {
-		return strings.Split(output, "\n")
+	virtualSet := make(map[string]struct{}, len(virtualEntries))
+	for _, entry := range virtualEntries {
+		virtualSet[entry.Name()] = struct{}{}
 	}
+
+	allEntries, err := os.ReadDir("/sys/class/net")
+	if err != nil {
+		return []string{}
+	}
+	names := make([]string, 0, len(allEntries))
+	for _, entry := range allEntries {
+		if _, isVirtual := virtualSet[entry.Name()]; !isVirtual {
+			names = append(names, entry.Name())
+		}
+	}
+	return names
 }
 
 func (s *systemService) UpdateSystemVersion(version string) {
@@ -616,162 +674,27 @@ func (s *systemService) UpdateHostNetworkFeatures(req model.UpdateHostNetworkFea
 }
 
 func (s *systemService) GetNetInterfacesConfig() ([]model.NetInterfaceConfig, error) {
-	physicalNets := s.GetNet(true)
-	configs := make([]model.NetInterfaceConfig, 0, len(physicalNets))
-
-	for _, iface := range physicalNets {
-		iface = strings.TrimSpace(iface)
-		if iface == "" {
-			continue
-		}
-		out, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetNetInterfaceConfig " + iface)
-		if err != nil {
-			logger.Error("GetNetInterfaceConfig error", zap.String("iface", iface), zap.Error(err))
-			continue
-		}
-		// Formato: mode|ip_cidr|gateway|dns|mac
-		parts := strings.Split(strings.TrimSpace(out), "|")
-		cfg := model.NetInterfaceConfig{
-			Interface: iface,
-			Mode:      "dhcp",
-		}
-		if len(parts) >= 1 && parts[0] != "" {
-			cfg.Mode = parts[0]
-		}
-		if len(parts) >= 2 && parts[1] != "" {
-			ipCidr := parts[1]
-			if strings.Contains(ipCidr, "/") {
-				ipParts := strings.Split(ipCidr, "/")
-				cfg.IPAddress = ipParts[0]
-				if prefixLen, err := strconv.Atoi(ipParts[1]); err == nil {
-					cfg.CIDR = prefixLen
-					cfg.SubnetMask = net2.IP(net2.CIDRMask(prefixLen, 32)).String()
-				}
-			} else {
-				cfg.IPAddress = ipCidr
-			}
-		}
-		if len(parts) >= 3 {
-			cfg.Gateway = parts[2]
-		}
-		if len(parts) >= 4 {
-			cfg.DNS = parts[3]
-		}
-		if len(parts) >= 5 {
-			cfg.MAC = parts[4]
-		}
-		configs = append(configs, cfg)
-	}
-
-	return configs, nil
+	return nmGetNetInterfacesConfig(s.GetNet(true))
 }
 
 func (s *systemService) UpdateNetInterfaceConfig(req model.UpdateNetInterfaceConfigReq) (model.NetInterfaceConfig, error) {
-	req.Interface = strings.TrimSpace(req.Interface)
-	req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
+	return nmUpdateNetInterfaceConfig(req, s.GetNet(true))
+}
 
-	if req.Interface == "" {
-		return model.NetInterfaceConfig{}, errors.New("interface name cannot be empty")
-	}
+func (s *systemService) GetSystemRoutes() ([]model.SystemRoute, error) {
+	return nmGetSystemRoutes(s.GetNet(true))
+}
 
-	// Whitelist estricta contra interfaces físicas detectadas
-	physicalNets := s.GetNet(true)
-	valid := false
-	for _, iface := range physicalNets {
-		if iface == req.Interface {
-			valid = true
-			break
-		}
-	}
-	if !valid {
-		return model.NetInterfaceConfig{}, fmt.Errorf("interface %s is not a recognized physical network interface", req.Interface)
-	}
+func (s *systemService) AddSystemRoute(req model.RouteReq) ([]model.SystemRoute, error) {
+	return nmAddSystemRoute(req, s.GetNet(true))
+}
 
-	if req.Mode != "dhcp" && req.Mode != "static" {
-		return model.NetInterfaceConfig{}, fmt.Errorf("invalid mode %s: must be 'dhcp' or 'static'", req.Mode)
-	}
+func (s *systemService) UpdateSystemRoute(req model.UpdateRouteReq) ([]model.SystemRoute, error) {
+	return nmUpdateSystemRoute(req, s.GetNet(true))
+}
 
-	if req.Mode == "dhcp" {
-		if _, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;SetNetInterfaceDHCP " + req.Interface); err != nil {
-			return model.NetInterfaceConfig{}, err
-		}
-	} else {
-		// Validar IPAddress
-		req.IPAddress = strings.TrimSpace(req.IPAddress)
-		ip := net2.ParseIP(req.IPAddress)
-		if ip == nil || ip.To4() == nil {
-			return model.NetInterfaceConfig{}, fmt.Errorf("invalid IPv4 address: %s", req.IPAddress)
-		}
-
-		// Validar SubnetMask / CIDR
-		req.SubnetMask = strings.TrimSpace(req.SubnetMask)
-		cidr := 24
-		if req.SubnetMask != "" {
-			trimmedMask := strings.TrimPrefix(req.SubnetMask, "/")
-			if prefix, err := strconv.Atoi(trimmedMask); err == nil && prefix >= 1 && prefix <= 32 {
-				cidr = prefix
-			} else {
-				maskIP := net2.ParseIP(req.SubnetMask)
-				if maskIP != nil && maskIP.To4() != nil {
-					mask := net2.IPMask(maskIP.To4())
-					ones, bits := mask.Size()
-					if bits == 32 && ones > 0 {
-						cidr = ones
-					} else {
-						return model.NetInterfaceConfig{}, fmt.Errorf("invalid subnet mask: %s", req.SubnetMask)
-					}
-				} else {
-					return model.NetInterfaceConfig{}, fmt.Errorf("invalid subnet mask or CIDR: %s", req.SubnetMask)
-				}
-			}
-		}
-
-		// Validar Gateway
-		req.Gateway = strings.TrimSpace(req.Gateway)
-		if req.Gateway != "" {
-			gwIP := net2.ParseIP(req.Gateway)
-			if gwIP == nil || gwIP.To4() == nil {
-				return model.NetInterfaceConfig{}, fmt.Errorf("invalid gateway IP address: %s", req.Gateway)
-			}
-		}
-
-		// Validar DNS
-		req.DNS = strings.TrimSpace(req.DNS)
-		if req.DNS != "" {
-			dnsList := strings.FieldsFunc(req.DNS, func(r rune) bool {
-				return r == ',' || r == ' ' || r == ';'
-			})
-			for _, d := range dnsList {
-				d = strings.TrimSpace(d)
-				if d == "" {
-					continue
-				}
-				if net2.ParseIP(d) == nil {
-					return model.NetInterfaceConfig{}, fmt.Errorf("invalid DNS IP address: %s", d)
-				}
-			}
-		}
-
-		ipCidr := fmt.Sprintf("%s/%d", req.IPAddress, cidr)
-		cmd := fmt.Sprintf("source %s/helper.sh ;SetNetInterfaceStatic %s %s %s %s",
-			config.AppInfo.ShellPath, req.Interface, ipCidr, req.Gateway, req.DNS)
-		if _, err := command.OnlyExec(cmd); err != nil {
-			return model.NetInterfaceConfig{}, err
-		}
-	}
-
-	// Retornar configuración actual de la interfaz
-	configs, err := s.GetNetInterfacesConfig()
-	if err != nil {
-		return model.NetInterfaceConfig{}, err
-	}
-	for _, cfg := range configs {
-		if cfg.Interface == req.Interface {
-			return cfg, nil
-		}
-	}
-
-	return model.NetInterfaceConfig{Interface: req.Interface, Mode: req.Mode}, nil
+func (s *systemService) DeleteSystemRoute(req model.RouteReq) ([]model.SystemRoute, error) {
+	return nmDeleteSystemRoute(req, s.GetNet(true))
 }
 
 func NewSystemService() SystemService {

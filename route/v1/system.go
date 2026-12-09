@@ -200,50 +200,48 @@ func GetSystemHardwareInfo(ctx echo.Context) error {
 // @Success 200 {string} string "ok"
 // @Router /sys/utilization [get]
 func GetSystemUtilization(ctx echo.Context) error {
-	data := make(map[string]interface{})
-	cpu := service.MyService.System().GetCpuPercent()
-	num := service.MyService.System().GetCpuCoreNum()
-	cpuModel := "arm"
-	if cpu := service.MyService.System().GetCpuInfo(); len(cpu) > 0 {
-		if strings.Count(strings.ToLower(strings.TrimSpace(cpu[0].ModelName)), "intel") > 0 {
-			cpuModel = "intel"
-		} else if strings.Count(strings.ToLower(strings.TrimSpace(cpu[0].ModelName)), "amd") > 0 {
-			cpuModel = "amd"
-		}
-	}
-	cpuData := make(map[string]interface{})
-	cpuData["percent"] = cpu
-	cpuData["num"] = num
-	cpuData["temperature"] = service.MyService.System().GetCPUTemperature()
-	cpuData["power"] = service.MyService.System().GetCPUPower()
-	cpuData["model"] = cpuModel
-
-	data["cpu"] = cpuData
-	data["mem"] = service.MyService.System().GetMemInfo()
-
-	// 拼装网络信息
-	netList := service.MyService.System().GetNetInfo()
-	newNet := []model.IOCountersStat{}
-	nets := service.MyService.System().GetNet(true)
-	for _, n := range netList {
-		for _, netCardName := range nets {
-			if n.Name == netCardName {
-				item := *(*model.IOCountersStat)(unsafe.Pointer(&n))
-				item.State = strings.TrimSpace(service.MyService.System().GetNetState(n.Name))
-				item.Time = time.Now().Unix()
-				newNet = append(newNet, item)
-				break
-			}
-		}
-	}
-
-	data["net"] = newNet
-	systemMap := service.MyService.Notify().GetSystemTempMap()
-	systemMap.Range(func(key, value interface{}) bool {
-		data[key.(string)] = value
-		return true
-	})
+	data := service.Utilization.GetSnapshot()
 	return ctx.JSON(common_err.SUCCESS, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: data})
+}
+
+// GetSystemUtilizationStream streams system utilization updates via SSE.
+// @Router /sys/utilization/stream [get]
+func GetSystemUtilizationStream(ctx echo.Context) error {
+	w := ctx.Response().Writer
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return ctx.String(http.StatusInternalServerError, "streaming unsupported")
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	id, ch, initial := service.Utilization.Subscribe()
+	defer service.Utilization.Unsubscribe(id)
+
+	if _, err := fmt.Fprintf(w, "event: utilization\ndata: %s\n\n", initial); err != nil {
+		return nil
+	}
+	flusher.Flush()
+
+	reqCtx := ctx.Request().Context()
+	for {
+		select {
+		case <-reqCtx.Done():
+			return nil
+		case payload, open := <-ch:
+			if !open {
+				return nil
+			}
+			if _, err := fmt.Fprintf(w, "event: utilization\ndata: %s\n\n", payload); err != nil {
+				return nil
+			}
+			flusher.Flush()
+		}
+	}
 }
 
 // @Summary get cpu info
@@ -421,6 +419,97 @@ func PutSystemNetworkConfig(ctx echo.Context) error {
 	})
 }
 
+func GetSystemRoutes(ctx echo.Context) error {
+	routes, err := service.MyService.System().GetSystemRoutes()
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, model.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    routes,
+	})
+}
+
+func PostSystemRoute(ctx echo.Context) error {
+	var req model.RouteReq
+	if err := ctx.Bind(&req); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	routes, err := service.MyService.System().AddSystemRoute(req)
+	if err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    routes,
+	})
+}
+
+func PutSystemRoute(ctx echo.Context) error {
+	var req model.UpdateRouteReq
+	if err := ctx.Bind(&req); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	routes, err := service.MyService.System().UpdateSystemRoute(req)
+	if err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    routes,
+	})
+}
+
+func DeleteSystemRoute(ctx echo.Context) error {
+	var req model.RouteReq
+	if err := ctx.Bind(&req); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	if req.Interface == "" && req.Destination == "" {
+		req.Interface = ctx.QueryParam("interface")
+		req.Destination = ctx.QueryParam("destination")
+		req.Gateway = ctx.QueryParam("gateway")
+		if metricStr := ctx.QueryParam("metric"); metricStr != "" {
+			if m, err := strconv.ParseUint(metricStr, 10, 32); err == nil {
+				req.Metric = uint32(m)
+			}
+		}
+	}
+	routes, err := service.MyService.System().DeleteSystemRoute(req)
+	if err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    routes,
+	})
+}
+
 func GetSystemNetworkFeatures(ctx echo.Context) error {
 	features := service.MyService.System().GetHostNetworkFeatures()
 	return ctx.JSON(http.StatusOK, model.Result{
@@ -457,5 +546,77 @@ func PutSystemNetworkFeatures(ctx echo.Context) error {
 		Success: common_err.SUCCESS,
 		Message: common_err.GetMsg(common_err.SUCCESS),
 		Data:    features,
+	})
+}
+
+func GetSystemZeroTier(ctx echo.Context) error {
+	status := service.MyService.System().GetZeroTierStatus()
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    status,
+	})
+}
+
+func PutSystemZeroTierService(ctx echo.Context) error {
+	var req model.ZeroTierServiceReq
+	if err := ctx.Bind(&req); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	status, err := service.MyService.System().SetZeroTierServiceState(req.Running)
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, model.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+			Data:    status,
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    status,
+	})
+}
+
+func PostSystemZeroTierJoin(ctx echo.Context) error {
+	var req model.ZeroTierJoinReq
+	if err := ctx.Bind(&req); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	status, err := service.MyService.System().JoinZeroTierNetwork(req.NetworkID)
+	if err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+			Data:    status,
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    status,
+	})
+}
+
+func DeleteSystemZeroTierLeave(ctx echo.Context) error {
+	networkID := ctx.Param("id")
+	status, err := service.MyService.System().LeaveZeroTierNetwork(networkID)
+	if err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+			Data:    status,
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    status,
 	})
 }

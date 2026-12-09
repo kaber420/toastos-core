@@ -25,7 +25,11 @@ func InitV1Router() http.Handler {
 		MaxAge:           172800,
 		AllowCredentials: true,
 	})))
-	e.Use(echo_middleware.Gzip())
+	e.Use(echo_middleware.GzipWithConfig(echo_middleware.GzipConfig{
+		Skipper: func(c echo.Context) bool {
+			return c.Path() == "/v1/sys/utilization/stream" || c.Request().URL.Path == "/v1/sys/utilization/stream"
+		},
+	}))
 	e.Use(echo_middleware.Recover())
 	e.Use(echo_middleware.Logger())
 
@@ -86,6 +90,7 @@ func InitV1Router() http.Handler {
 			v1SysGroup.POST("/stop", v1.PostKillCasaOS)
 
 			v1SysGroup.GET("/utilization", v1.GetSystemUtilization)
+			v1SysGroup.GET("/utilization/stream", v1.GetSystemUtilizationStream)
 			// v1SysGroup.GET("/cpu", v1.GetSystemCupInfo)
 			// v1SysGroup.GET("/mem", v1.GetSystemMemInfo)
 			// v1SysGroup.GET("/disk", v1.GetSystemDiskInfo)
@@ -100,8 +105,16 @@ func InitV1Router() http.Handler {
 			v1SysGroup.GET("/entry", v1.GetSystemEntry)
 			v1SysGroup.GET("/network-config", v1.GetSystemNetworkConfig)
 			v1SysGroup.PUT("/network-config", v1.PutSystemNetworkConfig)
+			v1SysGroup.GET("/routes", v1.GetSystemRoutes)
+			v1SysGroup.POST("/routes", v1.PostSystemRoute)
+			v1SysGroup.PUT("/routes", v1.PutSystemRoute)
+			v1SysGroup.DELETE("/routes", v1.DeleteSystemRoute)
 			v1SysGroup.GET("/network-features", v1.GetSystemNetworkFeatures)
 			v1SysGroup.PUT("/network-features", v1.PutSystemNetworkFeatures)
+			v1SysGroup.GET("/zerotier", v1.GetSystemZeroTier)
+			v1SysGroup.PUT("/zerotier/service", v1.PutSystemZeroTierService)
+			v1SysGroup.POST("/zerotier/network", v1.PostSystemZeroTierJoin)
+			v1SysGroup.DELETE("/zerotier/network/:id", v1.DeleteSystemZeroTierLeave)
 		}
 		v1PortGroup := v1Group.Group("/port")
 		v1PortGroup.Use()
