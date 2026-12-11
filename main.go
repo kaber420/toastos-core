@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -191,6 +192,11 @@ func main() {
 	// run any script that needs to be executed
 	scriptDirectory := filepath.Join(constants.DefaultConfigPath, "start.d")
 	command.ExecuteScripts(scriptDirectory)
+
+	if _, err := route.StartIPCUnixServer("", uint32(os.Geteuid())); err != nil {
+		logger.Error("Failed to start core IPC unix server", zap.Error(err))
+		panic(err)
+	}
 
 	if supported, err := daemon.SdNotify(false, daemon.SdNotifyReady); err != nil {
 		logger.Error("Failed to notify systemd that casaos main service is ready", zap.Any("error", err))
