@@ -47,3 +47,54 @@ type UpdateNetInterfaceConfigReq struct {
 	Gateway    string `json:"gateway"`     // requerido si mode == "static"
 	DNS        string `json:"dns"`         // opcional/recomendado si mode == "static"
 }
+
+type ZeroTierNetwork struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Status            string   `json:"status"`
+	Type              string   `json:"type"`
+	MAC               string   `json:"mac"`
+	Device            string   `json:"device"`
+	AssignedAddresses []string `json:"assigned_addresses"`
+	IPv4Addresses     []string `json:"ipv4_addresses"`
+}
+
+type ZeroTierStatus struct {
+	Installed bool              `json:"installed"`
+	Running   bool              `json:"running"`
+	Online    bool              `json:"online"`
+	NodeID    string            `json:"node_id"`
+	Version   string            `json:"version"`
+	Networks  []ZeroTierNetwork `json:"networks"`
+}
+
+type ZeroTierServiceReq struct {
+	Running bool `json:"running"`
+}
+
+type ZeroTierJoinReq struct {
+	NetworkID string `json:"network_id"`
+}
+
+type SystemRoute struct {
+	Destination string `json:"destination"`
+	Gateway     string `json:"gateway"`
+	Interface   string `json:"interface"`
+	Metric      uint32 `json:"metric"`
+	Protocol    string `json:"protocol"`
+	Scope       string `json:"scope"`
+	Managed     bool   `json:"managed"`
+	Editable    bool   `json:"editable"`
+}
+
+type RouteReq struct {
+	Interface   string `json:"interface"`
+	Destination string `json:"destination"`
+	Gateway     string `json:"gateway"`
+	Metric      uint32 `json:"metric"`
+}
+
+type UpdateRouteReq struct {
+	Old RouteReq `json:"old"`
+	New RouteReq `json:"new"`
+}
