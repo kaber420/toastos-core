@@ -87,6 +87,13 @@ func InitV1Router() http.Handler {
 			v1SysGroup.GET("/ssh/sessions", v1.GetSshSessions)
 			v1SysGroup.DELETE("/ssh/sessions/:pid", v1.DeleteSshSession)
 			v1SysGroup.GET("/ports/open", v1.GetOpenPorts)
+			v1SysGroup.GET("/security/faillock", v1.GetSecurityFaillock)
+			v1SysGroup.POST("/security/faillock/:username/reset", v1.PostSecurityFaillockReset)
+			v1SysGroup.GET("/security/auth-events", v1.GetSecurityAuthEvents)
+			v1SysGroup.GET("/security/firewall", v1.GetSecurityFirewall)
+			v1SysGroup.PUT("/security/firewall", v1.PutSecurityFirewall)
+			v1SysGroup.POST("/security/firewall/confirm", v1.PostSecurityFirewallConfirm)
+			v1SysGroup.POST("/security/firewall/rollback", v1.PostSecurityFirewallRollback)
 			// v1SysGroup.GET("/config", v1.GetSystemConfig) //delete
 			// v1SysGroup.POST("/config", v1.PostSetSystemConfig)
 			v1SysGroup.GET("/logs", v1.GetCasaOSErrorLogs) // error/logs

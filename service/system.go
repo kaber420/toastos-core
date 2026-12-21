@@ -7,11 +7,13 @@ import (
 	"io"
 	net2 "net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/IceWhaleTech/CasaOS-Common/utils/command"
@@ -478,11 +480,60 @@ func (s *systemService) GetTimeZone() string {
 	return ""
 }
 
+func charsToString(arr []int8) string {
+	b := make([]byte, 0, len(arr))
+	for _, v := range arr {
+		if v == 0 {
+			break
+		}
+		b = append(b, byte(v))
+	}
+	return string(b)
+}
+
+func readSysVersionLine() string {
+	for _, p := range []string{"/etc/redhat-release", "/etc/issue"} {
+		if data, err := os.ReadFile(p); err == nil {
+			if s := strings.TrimSpace(string(data)); s != "" {
+				return s
+			}
+		}
+	}
+	if data, err := os.ReadFile("/etc/os-release"); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "PRETTY_NAME=") {
+				return strings.Trim(strings.TrimPrefix(line, "PRETTY_NAME="), "\"")
+			}
+		}
+	}
+	return ""
+}
+
 func (s *systemService) GetSystemConfigDebug() []string {
-	if output, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;GetSysInfo"); err != nil {
-		return []string{}
-	} else {
-		return strings.Split(output, "\n")
+	sysVersion := readSysVersionLine()
+
+	var memMB uint64
+	if vm, err := mem.VirtualMemory(); err == nil {
+		memMB = vm.Total / (1024 * 1024)
+	}
+
+	var uts syscall.Utsname
+	sysInfo := runtime.GOOS + " " + runtime.GOARCH
+	if err := syscall.Uname(&uts); err == nil {
+		sysInfo = strings.TrimSpace(fmt.Sprintf(
+			"%s %s %s %s %s",
+			charsToString(uts.Sysname[:]),
+			charsToString(uts.Nodename[:]),
+			charsToString(uts.Release[:]),
+			charsToString(uts.Version[:]),
+			charsToString(uts.Machine[:]),
+		))
+	}
+
+	return []string{
+		sysVersion,
+		fmt.Sprintf("Bit:%d Mem:%dM Core:%d", strconv.IntSize, memMB, runtime.NumCPU()),
+		sysInfo,
 	}
 }
 
@@ -745,26 +796,79 @@ func (s *systemService) GetHostNetworkFeatures() model.HostNetworkFeatures {
 	return res
 }
 
+func setPort53State(free bool) error {
+	const (
+		dropinDir  = "/etc/systemd/resolved.conf.d"
+		dropinFile = "/etc/systemd/resolved.conf.d/netbee-dns.conf"
+	)
+
+	if free {
+		if err := os.MkdirAll(dropinDir, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dropinFile, []byte("[Resolve]\nDNSStubListener=no\n"), 0o644); err != nil {
+			return err
+		}
+		if _, err := os.Lstat("/etc/resolv.conf"); err == nil {
+			_ = os.Remove("/etc/resolv.conf")
+			if err := os.Symlink("/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := os.Remove(dropinFile); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if _, err := os.Stat("/run/systemd/resolve/stub-resolv.conf"); err == nil {
+			_ = os.Remove("/etc/resolv.conf")
+			if err := os.Symlink("/run/systemd/resolve/stub-resolv.conf", "/etc/resolv.conf"); err != nil {
+				return err
+			}
+		}
+	}
+
+	if out, err := exec.Command("systemctl", "restart", "systemd-resolved").CombinedOutput(); err != nil {
+		return fmt.Errorf("systemctl restart systemd-resolved failed: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func setIPForwardState(enable bool) error {
+	const sysctlFile = "/etc/sysctl.d/99-netbee-network.conf"
+
+	if enable {
+		if err := os.MkdirAll("/etc/sysctl.d", 0o755); err != nil {
+			return err
+		}
+		content := "net.ipv4.ip_forward = 1\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n"
+		if err := os.WriteFile(sysctlFile, []byte(content), 0o644); err != nil {
+			return err
+		}
+		_ = exec.Command("sysctl", "-w", "net.ipv4.ip_forward=1").Run()
+		_ = exec.Command("sysctl", "-w", "net.core.default_qdisc=fq").Run()
+		_ = exec.Command("sysctl", "-w", "net.ipv4.tcp_congestion_control=bbr").Run()
+		return nil
+	}
+
+	if err := os.Remove(sysctlFile); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	_ = exec.Command("sysctl", "-w", "net.ipv4.ip_forward=0").Run()
+	return nil
+}
+
 func (s *systemService) UpdateHostNetworkFeatures(req model.UpdateHostNetworkFeaturesReq) (model.HostNetworkFeatures, int, error) {
 	if req.Port53Free != nil {
 		if !*req.Port53Free && isPort53UsedByContainer() {
 			return s.GetHostNetworkFeatures(), 409, errors.New("cannot restore systemd-resolved DNS stub: port 53 is currently occupied by an active container or service")
 		}
-		stateStr := "false"
-		if *req.Port53Free {
-			stateStr = "true"
-		}
-		if _, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;SetPort53State " + stateStr); err != nil {
+		if err := setPort53State(*req.Port53Free); err != nil {
 			return s.GetHostNetworkFeatures(), 500, err
 		}
 	}
 
 	if req.IPForward != nil {
-		stateStr := "false"
-		if *req.IPForward {
-			stateStr = "true"
-		}
-		if _, err := command.OnlyExec("source " + config.AppInfo.ShellPath + "/helper.sh ;SetIpForwardState " + stateStr); err != nil {
+		if err := setIPForwardState(*req.IPForward); err != nil {
 			return s.GetHostNetworkFeatures(), 500, err
 		}
 	}

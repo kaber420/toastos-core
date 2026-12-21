@@ -38,6 +38,7 @@ type Repository interface {
 	Notify() NotifyServer
 	Rely() RelyService
 	Shares() SharesService
+	Security() SecurityService
 	Sshd() SshdService
 	System() SystemService
 	Storage() StorageService
@@ -61,6 +62,7 @@ func NewService(db *gorm.DB, RuntimePath string) Repository {
 		system:      NewSystemService(),
 		health:      NewHealthService(),
 		shares:      NewSharesService(db),
+		security:    NewSecurityService(),
 		sshd:        NewSshdService(),
 		storage:     NewStorageService(),
 		other:       NewOtherService(),
@@ -77,6 +79,7 @@ type store struct {
 	rely        RelyService
 	system      SystemService
 	shares      SharesService
+	security    SecurityService
 	sshd        SshdService
 	connections ConnectionsService
 	gateway     external.ManagementService
@@ -107,6 +110,10 @@ func (s *store) Connections() ConnectionsService {
 
 func (s *store) Shares() SharesService {
 	return s.shares
+}
+
+func (s *store) Security() SecurityService {
+	return s.security
 }
 
 func (s *store) Sshd() SshdService {
