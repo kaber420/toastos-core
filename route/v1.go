@@ -77,6 +77,15 @@ func InitV1Router() http.Handler {
 
 			v1SysGroup.GET("/wsssh", v1.WsSsh)
 			v1SysGroup.POST("/ssh-login", v1.PostSshLogin)
+
+			v1SysGroup.GET("/ssh/status", v1.GetSshServiceStatus)
+			v1SysGroup.PUT("/ssh/config", v1.PutSshServiceConfig)
+			v1SysGroup.GET("/ssh/users", v1.GetSshUsers)
+			v1SysGroup.GET("/ssh/keys/:username", v1.GetSshUserKeys)
+			v1SysGroup.POST("/ssh/keys/:username", v1.PostSshUserKey)
+			v1SysGroup.DELETE("/ssh/keys/:username/:index", v1.DeleteSshUserKey)
+			v1SysGroup.GET("/ssh/sessions", v1.GetSshSessions)
+			v1SysGroup.DELETE("/ssh/sessions/:pid", v1.DeleteSshSession)
 			// v1SysGroup.GET("/config", v1.GetSystemConfig) //delete
 			// v1SysGroup.POST("/config", v1.PostSetSystemConfig)
 			v1SysGroup.GET("/logs", v1.GetCasaOSErrorLogs) // error/logs
