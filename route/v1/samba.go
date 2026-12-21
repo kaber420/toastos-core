@@ -33,6 +33,116 @@ import (
 
 // service
 
+func shareModelFromDB(v model2.SharesDBModel) model.Shares {
+	name := v.Name
+	if name == "" {
+		name = filepath.Base(v.Path)
+	}
+	fg := v.ForceGroup
+	if fg == "" {
+		fg = service.SambaDefaultGroup
+	}
+	return model.Shares{
+		ID:            v.ID,
+		Name:          name,
+		Anonymous:     v.GuestOk,
+		Path:          v.Path,
+		ValidUsers:    service.ParseCSVList(v.ValidUsers),
+		ReadOnlyUsers: service.ParseCSVList(v.ReadOnlyUsers),
+		GuestOk:       v.GuestOk,
+		ForceUser:     v.ForceUser,
+		ForceGroup:    fg,
+	}
+}
+
+func GetSambaServiceStatus(ctx echo.Context) error {
+	status, err := service.MyService.Shares().GetServiceStatus()
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, model.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(common_err.SUCCESS, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    status,
+	})
+}
+
+func PutSambaServiceConfig(ctx echo.Context) error {
+	var req model.SambaServiceConfigRequest
+	if err := ctx.Bind(&req); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.INVALID_PARAMS,
+			Message: err.Error(),
+		})
+	}
+	status, err := service.MyService.Shares().UpdateServiceConfig(req)
+	if err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(common_err.SUCCESS, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    status,
+	})
+}
+
+func GetSambaUsers(ctx echo.Context) error {
+	users, err := service.MyService.Shares().ListSambaUsers()
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, model.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(common_err.SUCCESS, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    users,
+	})
+}
+
+func PostSambaUserPassword(ctx echo.Context) error {
+	var req model.SambaUserPasswordRequest
+	if err := ctx.Bind(&req); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.INVALID_PARAMS,
+			Message: err.Error(),
+		})
+	}
+	if err := service.MyService.Shares().SyncSambaUserPassword(req.Username, req.Password); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(common_err.SUCCESS, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    map[string]string{"username": strings.TrimSpace(req.Username)},
+	})
+}
+
+func DeleteSambaUser(ctx echo.Context) error {
+	username := ctx.Param("username")
+	if err := service.MyService.Shares().DeleteSambaUser(username); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(common_err.SUCCESS, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    username,
+	})
+}
+
 func GetSambaStatus(ctx echo.Context) error {
 	if status, err := systemctl.IsServiceRunning("smbd"); err != nil || !status {
 		return ctx.JSON(http.StatusInternalServerError, model.Result{
@@ -44,7 +154,7 @@ func GetSambaStatus(ctx echo.Context) error {
 	needInit := true
 	if file.Exists("/etc/samba/smb.conf") {
 		str := file.ReadLine(1, "/etc/samba/smb.conf")
-		if strings.Contains(str, "# Copyright (c) 2021-2022 CasaOS Inc. All rights reserved.") {
+		if strings.Contains(str, service.SambaManagedHeader) || strings.Contains(str, service.SambaLegacyHeader) {
 			needInit = false
 		}
 	}
@@ -55,20 +165,18 @@ func GetSambaStatus(ctx echo.Context) error {
 
 func GetSambaSharesList(ctx echo.Context) error {
 	shares := service.MyService.Shares().GetSharesList()
-	shareList := []model.Shares{}
+	shareList := make([]model.Shares, 0, len(shares))
 	for _, v := range shares {
-		shareList = append(shareList, model.Shares{
-			Anonymous: v.Anonymous,
-			Path:      v.Path,
-			ID:        v.ID,
-		})
+		shareList = append(shareList, shareModelFromDB(v))
 	}
 	return ctx.JSON(common_err.SUCCESS, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: shareList})
 }
 
 func PostSambaSharesCreate(ctx echo.Context) error {
 	shares := []model.Shares{}
-	ctx.Bind(&shares)
+	if err := ctx.Bind(&shares); err != nil {
+		return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.INVALID_PARAMS, Message: err.Error()})
+	}
 	for _, v := range shares {
 		if v.Path == "" {
 			return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.INSUFFICIENT_PERMISSIONS, Message: common_err.GetMsg(common_err.INSUFFICIENT_PERMISSIONS)})
@@ -76,23 +184,87 @@ func PostSambaSharesCreate(ctx echo.Context) error {
 		if !file.Exists(v.Path) {
 			return ctx.JSON(common_err.SERVICE_ERROR, model.Result{Success: common_err.DIR_NOT_EXISTS, Message: common_err.GetMsg(common_err.DIR_NOT_EXISTS)})
 		}
+		if v.ForceUser == "root" || v.ForceUser == "0" || v.ForceGroup == "root" || v.ForceGroup == "0" {
+			return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.INVALID_PARAMS, Message: "force_user/force_group cannot be root"})
+		}
+		name := strings.TrimSpace(v.Name)
+		if name == "" {
+			name = filepath.Base(v.Path)
+		}
 		if len(service.MyService.Shares().GetSharesByPath(v.Path)) > 0 {
 			return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.SHARE_ALREADY_EXISTS, Message: common_err.GetMsg(common_err.SHARE_ALREADY_EXISTS)})
 		}
-		if len(service.MyService.Shares().GetSharesByPath(filepath.Base(v.Path))) > 0 {
+		if len(service.MyService.Shares().GetSharesByName(name)) > 0 {
 			return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.SHARE_NAME_ALREADY_EXISTS, Message: common_err.GetMsg(common_err.SHARE_NAME_ALREADY_EXISTS)})
 		}
 	}
+	created := make([]model.Shares, 0, len(shares))
 	for _, v := range shares {
-		shareDBModel := model2.SharesDBModel{}
-		shareDBModel.Anonymous = true
-		shareDBModel.Path = v.Path
-		shareDBModel.Name = filepath.Base(v.Path)
-		os.Chmod(v.Path, 0o777)
-		service.MyService.Shares().CreateShare(shareDBModel)
+		name := strings.TrimSpace(v.Name)
+		if name == "" {
+			name = filepath.Base(v.Path)
+		}
+		forceGroup := strings.TrimSpace(v.ForceGroup)
+		if forceGroup == "" {
+			forceGroup = service.SambaDefaultGroup
+		}
+		validUsers := service.SanitizeSambaUserList(v.ValidUsers)
+		readOnlyUsers := service.SanitizeSambaUserList(v.ReadOnlyUsers)
+		shareDBModel := model2.SharesDBModel{
+			Anonymous:     v.GuestOk,
+			GuestOk:       v.GuestOk,
+			Path:          v.Path,
+			Name:          name,
+			ValidUsers:    strings.Join(validUsers, ","),
+			ReadOnlyUsers: strings.Join(readOnlyUsers, ","),
+			ForceUser:     strings.TrimSpace(v.ForceUser),
+			ForceGroup:    forceGroup,
+		}
+		if err := service.MyService.Shares().CreateShare(shareDBModel); err != nil {
+			return ctx.JSON(common_err.SERVICE_ERROR, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
+		}
+		created = append(created, shareModelFromDB(shareDBModel))
 	}
 
-	return ctx.JSON(common_err.SUCCESS, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: shares})
+	return ctx.JSON(common_err.SUCCESS, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: created})
+}
+
+func PutSambaShareUpdate(ctx echo.Context) error {
+	id := ctx.Param("id")
+	if id == "" {
+		return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.INVALID_PARAMS, Message: "missing share id"})
+	}
+	var v model.Shares
+	if err := ctx.Bind(&v); err != nil {
+		return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.INVALID_PARAMS, Message: err.Error()})
+	}
+	if v.Path != "" && !file.Exists(v.Path) {
+		return ctx.JSON(common_err.SERVICE_ERROR, model.Result{Success: common_err.DIR_NOT_EXISTS, Message: common_err.GetMsg(common_err.DIR_NOT_EXISTS)})
+	}
+	if v.ForceUser == "root" || v.ForceUser == "0" || v.ForceGroup == "root" || v.ForceGroup == "0" {
+		return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.INVALID_PARAMS, Message: "force_user/force_group cannot be root"})
+	}
+	forceGroup := strings.TrimSpace(v.ForceGroup)
+	if forceGroup == "" {
+		forceGroup = service.SambaDefaultGroup
+	}
+	validUsers := service.SanitizeSambaUserList(v.ValidUsers)
+	readOnlyUsers := service.SanitizeSambaUserList(v.ReadOnlyUsers)
+	update := model2.SharesDBModel{
+		Name:          strings.TrimSpace(v.Name),
+		Path:          strings.TrimSpace(v.Path),
+		GuestOk:       v.GuestOk,
+		Anonymous:     v.GuestOk,
+		ValidUsers:    strings.Join(validUsers, ","),
+		ReadOnlyUsers: strings.Join(readOnlyUsers, ","),
+		ForceUser:     strings.TrimSpace(v.ForceUser),
+		ForceGroup:    forceGroup,
+	}
+	if err := service.MyService.Shares().UpdateShare(id, update); err != nil {
+		return ctx.JSON(common_err.SERVICE_ERROR, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
+	}
+	saved, _ := service.MyService.Shares().GetShareByID(id)
+	return ctx.JSON(common_err.SUCCESS, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: shareModelFromDB(saved)})
 }
 
 func DeleteSambaShares(ctx echo.Context) error {
@@ -100,7 +272,9 @@ func DeleteSambaShares(ctx echo.Context) error {
 	if id == "" {
 		return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.INSUFFICIENT_PERMISSIONS, Message: common_err.GetMsg(common_err.INSUFFICIENT_PERMISSIONS)})
 	}
-	service.MyService.Shares().DeleteShare(id)
+	if err := service.MyService.Shares().DeleteShare(id); err != nil {
+		return ctx.JSON(common_err.SERVICE_ERROR, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
+	}
 	return ctx.JSON(common_err.SUCCESS, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: id})
 }
 

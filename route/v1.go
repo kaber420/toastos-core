@@ -179,6 +179,12 @@ func InitV1Router() http.Handler {
 		v1SambaGroup := v1Group.Group("/samba")
 		v1SambaGroup.Use()
 		{
+			v1SambaGroup.GET("/service/status", v1.GetSambaServiceStatus)
+			v1SambaGroup.PUT("/service/config", v1.PutSambaServiceConfig)
+			v1SambaGroup.GET("/users", v1.GetSambaUsers)
+			v1SambaGroup.POST("/users", v1.PostSambaUserPassword)
+			v1SambaGroup.DELETE("/users/:username", v1.DeleteSambaUser)
+
 			v1ConnectionsGroup := v1SambaGroup.Group("/connections")
 			v1ConnectionsGroup.Use()
 			{
@@ -191,6 +197,7 @@ func InitV1Router() http.Handler {
 			{
 				v1SharesGroup.GET("", v1.GetSambaSharesList)
 				v1SharesGroup.POST("", v1.PostSambaSharesCreate)
+				v1SharesGroup.PUT("/:id", v1.PutSambaShareUpdate)
 				v1SharesGroup.DELETE("/:id", v1.DeleteSambaShares)
 				v1SharesGroup.GET("/status", v1.GetSambaStatus)
 			}
