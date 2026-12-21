@@ -84,6 +84,7 @@ type SystemService interface {
 	SetZeroTierServiceState(running bool) (model.ZeroTierStatus, error)
 	JoinZeroTierNetwork(networkID string) (model.ZeroTierStatus, error)
 	LeaveZeroTierNetwork(networkID string) (model.ZeroTierStatus, error)
+	GetOpenPorts() ([]model.OpenPortEntry, error)
 }
 type systemService struct {
 	cpuInfoOnce    sync.Once
