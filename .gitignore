@@ -41,3 +41,6 @@ CasaOS
 
 # System Files
 .DS_Store
+
+# Build artifacts
+/build/sysroot/usr/bin/
