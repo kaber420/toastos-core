@@ -75,7 +75,12 @@ type SystemService interface {
 	AddSystemRoute(req model.RouteReq) ([]model.SystemRoute, error)
 	UpdateSystemRoute(req model.UpdateRouteReq) ([]model.SystemRoute, error)
 	DeleteSystemRoute(req model.RouteReq) ([]model.SystemRoute, error)
+	GetSystemVlans() ([]model.VlanConfig, error)
+	CreateSystemVlan(req model.CreateVlanReq) ([]model.VlanConfig, error)
+	UpdateSystemVlan(name string, req model.UpdateVlanReq) ([]model.VlanConfig, error)
+	DeleteSystemVlan(name string) ([]model.VlanConfig, error)
 	GetZeroTierStatus() model.ZeroTierStatus
+	InstallZeroTier() (model.ZeroTierStatus, error)
 	SetZeroTierServiceState(running bool) (model.ZeroTierStatus, error)
 	JoinZeroTierNetwork(networkID string) (model.ZeroTierStatus, error)
 	LeaveZeroTierNetwork(networkID string) (model.ZeroTierStatus, error)
@@ -788,6 +793,22 @@ func (s *systemService) UpdateSystemRoute(req model.UpdateRouteReq) ([]model.Sys
 
 func (s *systemService) DeleteSystemRoute(req model.RouteReq) ([]model.SystemRoute, error) {
 	return nmDeleteSystemRoute(req, s.GetNet(true))
+}
+
+func (s *systemService) GetSystemVlans() ([]model.VlanConfig, error) {
+	return nmGetVlans()
+}
+
+func (s *systemService) CreateSystemVlan(req model.CreateVlanReq) ([]model.VlanConfig, error) {
+	return nmCreateVlan(req, s.GetNet(true))
+}
+
+func (s *systemService) UpdateSystemVlan(name string, req model.UpdateVlanReq) ([]model.VlanConfig, error) {
+	return nmUpdateVlan(name, req)
+}
+
+func (s *systemService) DeleteSystemVlan(name string) ([]model.VlanConfig, error) {
+	return nmDeleteVlan(name)
 }
 
 func NewSystemService() SystemService {

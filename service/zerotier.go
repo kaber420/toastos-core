@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/IceWhaleTech/CasaOS/model"
@@ -23,7 +25,10 @@ const (
 	ztDefaultPort = "9993"
 )
 
-var ztNetworkIDRegex = regexp.MustCompile(`^[0-9a-fA-F]{16}$`)
+var (
+	ztNetworkIDRegex = regexp.MustCompile(`^[0-9a-fA-F]{16}$`)
+	ztInstallMu      sync.Mutex
+)
 
 func normalizeZeroTierNetworkID(networkID string) (string, error) {
 	id := strings.ToLower(strings.TrimSpace(networkID))
@@ -184,6 +189,46 @@ func (s *systemService) SetZeroTierServiceState(running bool) (model.ZeroTierSta
 			}
 			time.Sleep(250 * time.Millisecond)
 		}
+	}
+
+	return s.GetZeroTierStatus(), nil
+}
+
+func (s *systemService) InstallZeroTier() (model.ZeroTierStatus, error) {
+	if !ztInstallMu.TryLock() {
+		return s.GetZeroTierStatus(), errors.New("ZeroTier installation already in progress")
+	}
+	defer ztInstallMu.Unlock()
+
+	if !isZeroTierInstalled() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+
+		installScript := `
+set -e
+export DEBIAN_FRONTEND=noninteractive
+if ! dpkg -s curl gnupg ca-certificates >/dev/null 2>&1; then
+  apt-get update -qq
+  apt-get install -y -qq curl gnupg ca-certificates
+fi
+curl -fsSL https://install.zerotier.com | bash
+`
+		out, err := exec.CommandContext(ctx, "bash", "-c", installScript).CombinedOutput()
+		if err != nil {
+			return s.GetZeroTierStatus(), fmt.Errorf("failed to install ZeroTier: %s", strings.TrimSpace(string(out)))
+		}
+	}
+
+	if out, err := exec.Command("systemctl", "enable", "--now", "zerotier-one").CombinedOutput(); err != nil {
+		return s.GetZeroTierStatus(), fmt.Errorf("failed to enable zerotier-one: %s", strings.TrimSpace(string(out)))
+	}
+
+	for i := 0; i < 20; i++ {
+		st := s.GetZeroTierStatus()
+		if st.Running {
+			return st, nil
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 
 	return s.GetZeroTierStatus(), nil

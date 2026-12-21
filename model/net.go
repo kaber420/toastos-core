@@ -98,3 +98,39 @@ type UpdateRouteReq struct {
 	Old RouteReq `json:"old"`
 	New RouteReq `json:"new"`
 }
+
+type VlanConfig struct {
+	Name         string `json:"name"` // e.g. "eth0.100"
+	ConnectionID string `json:"connection_id"`
+	Parent       string `json:"parent"`  // e.g. "eth0"
+	VlanID       uint32 `json:"vlan_id"` // 1..4094
+	Mode         string `json:"mode"`    // "dhcp" | "static" | "disabled"
+	IPAddress    string `json:"ip_address"`
+	SubnetMask   string `json:"subnet_mask"`
+	CIDR         int    `json:"cidr"`
+	Gateway      string `json:"gateway"`
+	DNS          string `json:"dns"`
+	Autoconnect  bool   `json:"autoconnect"`
+	State        string `json:"state"` // "up" | "down" | "unknown"
+	Managed      bool   `json:"managed"`
+}
+
+type CreateVlanReq struct {
+	Parent      string `json:"parent"`
+	VlanID      uint32 `json:"vlan_id"`
+	Mode        string `json:"mode"` // "dhcp" | "static" | "disabled"
+	IPAddress   string `json:"ip_address"`
+	SubnetMask  string `json:"subnet_mask"` // CIDR like "24" or netmask like "255.255.255.0"
+	Gateway     string `json:"gateway"`
+	DNS         string `json:"dns"`
+	Autoconnect *bool  `json:"autoconnect,omitempty"`
+}
+
+type UpdateVlanReq struct {
+	Mode        string `json:"mode"` // "dhcp" | "static" | "disabled"
+	IPAddress   string `json:"ip_address"`
+	SubnetMask  string `json:"subnet_mask"`
+	Gateway     string `json:"gateway"`
+	DNS         string `json:"dns"`
+	Autoconnect *bool  `json:"autoconnect,omitempty"`
+}

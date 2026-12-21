@@ -379,7 +379,32 @@ func nmUpdateNetInterfaceConfig(req model.UpdateNetInterfaceConfigReq, physicalN
 	return model.NetInterfaceConfig{Interface: req.Interface, Mode: req.Mode}, nil
 }
 
+func nmAllowedRouteIfaces(physicalNets []string) []string {
+	allowed := make([]string, 0, len(physicalNets))
+	seen := make(map[string]bool, len(physicalNets))
+	for _, p := range physicalNets {
+		p = strings.TrimSpace(p)
+		if p != "" && !seen[p] {
+			seen[p] = true
+			allowed = append(allowed, p)
+		}
+	}
+	conn, err := nmConnect()
+	if err != nil {
+		return allowed
+	}
+	defer conn.Close()
+	for _, vlanName := range nmManagedVlanNames(conn) {
+		if vlanName != "" && !seen[vlanName] {
+			seen[vlanName] = true
+			allowed = append(allowed, vlanName)
+		}
+	}
+	return allowed
+}
+
 func nmGetSystemRoutes(physicalNets []string) ([]model.SystemRoute, error) {
+	allowedIfaces := nmAllowedRouteIfaces(physicalNets)
 	out, err := exec.Command("ip", "-4", "-j", "route", "show").Output()
 	if err != nil {
 		return nil, fmt.Errorf("failed to read kernel routing table: %w", err)
@@ -395,7 +420,7 @@ func nmGetSystemRoutes(physicalNets []string) ([]model.SystemRoute, error) {
 
 	if conn, err := nmConnect(); err == nil {
 		defer conn.Close()
-		for _, iface := range physicalNets {
+		for _, iface := range allowedIfaces {
 			iface = strings.TrimSpace(iface)
 			if iface == "" {
 				continue
@@ -457,7 +482,8 @@ func nmGetSystemRoutes(physicalNets []string) ([]model.SystemRoute, error) {
 }
 
 func nmAddSystemRoute(req model.RouteReq, physicalNets []string) ([]model.SystemRoute, error) {
-	norm, err := validateRouteReq(req, physicalNets)
+	allowedIfaces := nmAllowedRouteIfaces(physicalNets)
+	norm, err := validateRouteReq(req, allowedIfaces)
 	if err != nil {
 		return nil, err
 	}
@@ -495,11 +521,12 @@ func nmAddSystemRoute(req model.RouteReq, physicalNets []string) ([]model.System
 }
 
 func nmUpdateSystemRoute(req model.UpdateRouteReq, physicalNets []string) ([]model.SystemRoute, error) {
-	oldNorm, err := validateRouteReq(req.Old, physicalNets)
+	allowedIfaces := nmAllowedRouteIfaces(physicalNets)
+	oldNorm, err := validateRouteReq(req.Old, allowedIfaces)
 	if err != nil {
 		return nil, fmt.Errorf("invalid original route: %w", err)
 	}
-	newNorm, err := validateRouteReq(req.New, physicalNets)
+	newNorm, err := validateRouteReq(req.New, allowedIfaces)
 	if err != nil {
 		return nil, fmt.Errorf("invalid updated route: %w", err)
 	}
@@ -578,7 +605,8 @@ func nmUpdateSystemRoute(req model.UpdateRouteReq, physicalNets []string) ([]mod
 }
 
 func nmDeleteSystemRoute(req model.RouteReq, physicalNets []string) ([]model.SystemRoute, error) {
-	norm, err := validateRouteReq(req, physicalNets)
+	allowedIfaces := nmAllowedRouteIfaces(physicalNets)
+	norm, err := validateRouteReq(req, allowedIfaces)
 	if err != nil {
 		return nil, err
 	}

@@ -561,6 +561,22 @@ func GetSystemZeroTier(ctx echo.Context) error {
 	})
 }
 
+func PostSystemZeroTierInstall(ctx echo.Context) error {
+	status, err := service.MyService.System().InstallZeroTier()
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, model.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+			Data:    status,
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    status,
+	})
+}
+
 func PutSystemZeroTierService(ctx echo.Context) error {
 	var req model.ZeroTierServiceReq
 	if err := ctx.Bind(&req); err != nil {
@@ -621,5 +637,81 @@ func DeleteSystemZeroTierLeave(ctx echo.Context) error {
 		Success: common_err.SUCCESS,
 		Message: common_err.GetMsg(common_err.SUCCESS),
 		Data:    status,
+	})
+}
+
+func GetSystemVlans(ctx echo.Context) error {
+	vlans, err := service.MyService.System().GetSystemVlans()
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, model.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    vlans,
+	})
+}
+
+func PostSystemVlan(ctx echo.Context) error {
+	var req model.CreateVlanReq
+	if err := ctx.Bind(&req); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	vlans, err := service.MyService.System().CreateSystemVlan(req)
+	if err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    vlans,
+	})
+}
+
+func PutSystemVlan(ctx echo.Context) error {
+	name := ctx.Param("name")
+	var req model.UpdateVlanReq
+	if err := ctx.Bind(&req); err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	vlans, err := service.MyService.System().UpdateSystemVlan(name, req)
+	if err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    vlans,
+	})
+}
+
+func DeleteSystemVlan(ctx echo.Context) error {
+	name := ctx.Param("name")
+	vlans, err := service.MyService.System().DeleteSystemVlan(name)
+	if err != nil {
+		return ctx.JSON(http.StatusBadRequest, model.Result{
+			Success: common_err.CLIENT_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(http.StatusOK, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    vlans,
 	})
 }
