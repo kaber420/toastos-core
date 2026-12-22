@@ -24,6 +24,7 @@ import (
 	"github.com/IceWhaleTech/CasaOS/common"
 	"github.com/IceWhaleTech/CasaOS/model"
 	"github.com/IceWhaleTech/CasaOS/pkg/config"
+	"github.com/IceWhaleTech/CasaOS/pkg/ondemand"
 	"github.com/IceWhaleTech/CasaOS/pkg/utils/common_err"
 	"github.com/IceWhaleTech/CasaOS/pkg/utils/httper"
 	"github.com/IceWhaleTech/CasaOS/pkg/utils/ip_helper"
@@ -446,8 +447,7 @@ func (c *systemService) GetNet(physics bool) []string {
 }
 
 func (s *systemService) UpdateSystemVersion(version string) {
-	keyName := "casa_version"
-	Cache.Delete(keyName)
+	versionCache.Invalidate()
 	logPath := filepath.Join(config.AppInfo.LogPath, "upgrade.log")
 	if file.Exists(logPath) {
 		_ = os.Remove(logPath)
@@ -615,17 +615,15 @@ func GetDeviceAllIP() []string {
 // assertions:
 //   - thermal_zone "type" and "temp" are required fields
 //     (https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-class-thermal)
+var cpuThermalZoneCache = ondemand.NewCache[string](24*time.Hour, detectCPUThermalZone)
+
 func GetCPUThermalZone() string {
-	keyName := "cpu_thermal_zone"
+	path, _ := cpuThermalZoneCache.Get()
+	return path
+}
 
+func detectCPUThermalZone() (string, error) {
 	var path string
-	if result, ok := Cache.Get(keyName); ok {
-		path, ok = result.(string)
-		if ok {
-			return path
-		}
-	}
-
 	var name string
 	cpu_types := []string{"x86_pkg_temp", "cpu", "CPU", "soc"}
 	stub := "/sys/devices/virtual/thermal/thermal_zone"
@@ -635,9 +633,7 @@ func GetCPUThermalZone() string {
 			name = strings.TrimSuffix(string(file.ReadFullFile(path+"/type")), "\n")
 			for _, s := range cpu_types {
 				if strings.HasPrefix(name, s) {
-					//logger.Info(fmt.Sprintf("CPU thermal zone found: %s, path: %s.", name, path))
-					Cache.SetDefault(keyName, path)
-					return path
+					return path, nil
 				}
 			}
 		} else {
@@ -650,8 +646,7 @@ func GetCPUThermalZone() string {
 		}
 	}
 
-	Cache.SetDefault(keyName, path)
-	return path
+	return path, nil
 }
 
 func (s *systemService) GetCPUTemperature() int {

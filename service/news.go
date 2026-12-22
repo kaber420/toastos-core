@@ -2,6 +2,8 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -9,14 +11,16 @@ import (
 	"time"
 
 	"github.com/IceWhaleTech/CasaOS/pkg/config"
+	"github.com/IceWhaleTech/CasaOS/pkg/ondemand"
 )
 
 const (
-	newsCacheKey = "toast_news"
 	newsCacheTTL = 15 * time.Minute
 	newsMaxItems = 20
 	newsMaxBytes = 512 << 10
 )
+
+var newsCache = ondemand.NewCache[[]NewsItem](newsCacheTTL, fetchNewsItems)
 
 // NewsItem represents a single ToastOS news entry fetched from NewsUrl or <UpdateBaseUrl>/news.json.
 type NewsItem struct {
@@ -44,39 +48,39 @@ func resolveNewsURL() string {
 }
 
 func (o *casaService) GetNews() []NewsItem {
-	newsURL := resolveNewsURL()
-	if newsURL == "" {
+	if resolveNewsURL() == "" {
 		return []NewsItem{}
 	}
 
-	if Cache != nil {
-		if cached, ok := Cache.Get(newsCacheKey); ok {
-			if items, ok := cached.([]NewsItem); ok {
-				return items
-			}
-		}
+	items, err := newsCache.Get()
+	if err != nil || items == nil {
+		return []NewsItem{}
+	}
+	return items
+}
+
+func fetchNewsItems() ([]NewsItem, error) {
+	newsURL := resolveNewsURL()
+	if newsURL == "" {
+		return nil, errors.New("news url not configured")
 	}
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(newsURL)
 	if err != nil {
-		return []NewsItem{}
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return []NewsItem{}
+		return nil, fmt.Errorf("unexpected news status: %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, newsMaxBytes))
 	if err != nil {
-		return []NewsItem{}
+		return nil, err
 	}
 
-	items := parseAndSanitizeNews(body)
-	if Cache != nil {
-		Cache.Set(newsCacheKey, items, newsCacheTTL)
-	}
-	return items
+	return parseAndSanitizeNews(body), nil
 }
 
 func parseAndSanitizeNews(body []byte) []NewsItem {

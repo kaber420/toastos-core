@@ -2,6 +2,8 @@ package service
 
 import (
 	json2 "encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -9,8 +11,11 @@ import (
 
 	"github.com/IceWhaleTech/CasaOS/model"
 	"github.com/IceWhaleTech/CasaOS/pkg/config"
+	"github.com/IceWhaleTech/CasaOS/pkg/ondemand"
 	"github.com/tidwall/gjson"
 )
+
+var versionCache = ondemand.NewCache[model.Version](20*time.Minute, fetchCasaosVersion)
 
 type CasaService interface {
 	GetCasaosVersion() model.Version
@@ -24,6 +29,14 @@ type casaService struct{}
  * @return {model.Version}
  */
 func (o *casaService) GetCasaosVersion() model.Version {
+	version, err := versionCache.Get()
+	if err != nil {
+		return model.Version{}
+	}
+	return version
+}
+
+func fetchCasaosVersion() (model.Version, error) {
 	versionURL := strings.TrimSpace(config.ServerInfo.VersionUrl)
 	if versionURL == "" {
 		if baseURL := strings.TrimSpace(config.ServerInfo.UpdateBaseUrl); baseURL != "" {
@@ -31,40 +44,31 @@ func (o *casaService) GetCasaosVersion() model.Version {
 		}
 	}
 	if versionURL == "" {
-		return model.Version{}
-	}
-
-	keyName := "casa_version"
-	var version model.Version
-	if result, ok := Cache.Get(keyName); ok {
-		if dataStr, ok := result.(string); ok {
-			parseVersionPayload(dataStr, &version)
-			return version
-		}
+		return model.Version{}, errors.New("version url not configured")
 	}
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(versionURL)
 	if err != nil {
-		return model.Version{}
+		return model.Version{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return model.Version{}
+		return model.Version{}, fmt.Errorf("unexpected version status: %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return model.Version{}
-	}
-	payload := string(body)
-	parseVersionPayload(payload, &version)
-
-	if len(version.Version) > 0 {
-		Cache.Set(keyName, payload, time.Minute*20)
+		return model.Version{}, err
 	}
 
-	return version
+	var version model.Version
+	parseVersionPayload(string(body), &version)
+	if len(version.Version) == 0 {
+		return model.Version{}, errors.New("empty version payload")
+	}
+
+	return version, nil
 }
 
 func parseVersionPayload(payload string, version *model.Version) {

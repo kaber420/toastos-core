@@ -11,15 +11,15 @@ import (
 func TestGetNews(t *testing.T) {
 	origNews := config.ServerInfo.NewsUrl
 	origBase := config.ServerInfo.UpdateBaseUrl
-	origCache := Cache
-	Cache = nil
+	newsCache.Invalidate()
 	t.Cleanup(func() {
 		config.ServerInfo.NewsUrl = origNews
 		config.ServerInfo.UpdateBaseUrl = origBase
-		Cache = origCache
+		newsCache.Invalidate()
 	})
 
 	t.Run("empty url returns empty slice", func(t *testing.T) {
+		newsCache.Invalidate()
 		config.ServerInfo.NewsUrl = ""
 		config.ServerInfo.UpdateBaseUrl = ""
 		got := NewCasaService().GetNews()
@@ -29,6 +29,7 @@ func TestGetNews(t *testing.T) {
 	})
 
 	t.Run("pinned first and unsafe url stripped", func(t *testing.T) {
+		newsCache.Invalidate()
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"items":[
@@ -54,6 +55,7 @@ func TestGetNews(t *testing.T) {
 	})
 
 	t.Run("invalid json returns empty slice", func(t *testing.T) {
+		newsCache.Invalidate()
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`not-json`))
 		}))
