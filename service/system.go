@@ -448,20 +448,45 @@ func (c *systemService) GetNet(physics bool) []string {
 func (s *systemService) UpdateSystemVersion(version string) {
 	keyName := "casa_version"
 	Cache.Delete(keyName)
-	if file.Exists(config.AppInfo.LogPath + "/upgrade.log") {
-		os.Remove(config.AppInfo.LogPath + "/upgrade.log")
+	logPath := filepath.Join(config.AppInfo.LogPath, "upgrade.log")
+	if file.Exists(logPath) {
+		_ = os.Remove(logPath)
 	}
-	file.CreateFile(config.AppInfo.LogPath + "/upgrade.log")
-	// go command2.OnlyExec("curl -fsSL https://raw.githubusercontent.com/LinkLeong/casaos-alpha/main/update.sh | bash")
-	if len(config.ServerInfo.UpdateUrl) > 0 {
-		go command.OnlyExec("curl -fsSL " + config.ServerInfo.UpdateUrl + " | bash")
-	} else {
-		osRelease, _ := file.ReadOSRelease()
-		go command.OnlyExec("curl -fsSL https://get.casaos.io/update?t=" + osRelease["MANUFACTURER"] + " | bash")
+	file.CreateFile(logPath)
+
+	baseURL := strings.TrimSpace(config.ServerInfo.UpdateBaseUrl)
+	if baseURL == "" {
+		_ = os.WriteFile(logPath, []byte("ToastOS upgrade failed: UpdateBaseUrl is not configured in /etc/casaos/casaos.conf\n"), 0o644)
+		return
 	}
 
-	// s.log.Error(config.AppInfo.ProjectPath + "/shell/tool.sh -r " + version)
-	// s.log.Error(command2.ExecResultStr(config.AppInfo.ProjectPath + "/shell/tool.sh -r " + version))
+	const updaterBin = "/usr/bin/toast-updater"
+	if !file.Exists(updaterBin) {
+		_ = os.WriteFile(logPath, []byte("ToastOS upgrade failed: /usr/bin/toast-updater is not installed\n"), 0o644)
+		return
+	}
+
+	args := []string{
+		"--unit=toast-updater",
+		"--collect",
+		"--no-block",
+		updaterBin,
+		"apply",
+		"--base-url", baseURL,
+		"--log", logPath,
+	}
+	if v := strings.TrimSpace(version); v != "" {
+		args = append(args, "--version", v)
+	}
+	if config.ServerInfo.UpdateInsecureLan {
+		args = append(args, "--insecure-lan")
+	}
+
+	cmd := exec.Command("systemd-run", args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		msg := fmt.Sprintf("ToastOS upgrade failed: could not launch toast-updater: %v (%s)\n", err, strings.TrimSpace(string(out)))
+		_ = os.WriteFile(logPath, []byte(msg), 0o644)
+	}
 }
 
 func (s *systemService) UpdateAssist() {

@@ -70,6 +70,7 @@ func InitV1Router() http.Handler {
 		{
 			v1SysGroup.GET("/debug", v1.GetSystemConfigDebug)
 			v1SysGroup.GET("/version", v1.GetSystemCheckVersion) // version/check
+			v1SysGroup.GET("/news", v1.GetSystemNews)
 
 			v1SysGroup.POST("/update", v1.SystemUpdate)
 

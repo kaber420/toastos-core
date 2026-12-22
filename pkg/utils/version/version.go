@@ -18,27 +18,103 @@ import (
 	"github.com/IceWhaleTech/CasaOS/model"
 )
 
+// Compare compares two semver strings (with optional leading "v" and pre-release).
+// It returns 1 if remote > local, -1 if remote < local, and 0 if equal.
+func Compare(remote, local string) int {
+	return compareSemver(remote, local)
+}
+
 func IsNeedUpdate(version model.Version) (bool, model.Version) {
-
-	v1 := strings.Split(version.Version, ".")
-
-	v2 := strings.Split(common.VERSION, ".")
-
-	for len(v1) < len(v2) {
-		v1 = append(v1, "0")
+	if strings.TrimSpace(version.Version) == "" {
+		return false, version
 	}
-	for len(v2) < len(v1) {
-		v2 = append(v2, "0")
+	return compareSemver(version.Version, common.VERSION) > 0, version
+}
+
+func compareSemver(remote, local string) int {
+	rCore, rPre := splitVersion(remote)
+	lCore, lPre := splitVersion(local)
+
+	for len(rCore) < len(lCore) {
+		rCore = append(rCore, "0")
 	}
-	for i := 0; i < len(v1); i++ {
-		a, _ := strconv.Atoi(v1[i])
-		b, _ := strconv.Atoi(v2[i])
+	for len(lCore) < len(rCore) {
+		lCore = append(lCore, "0")
+	}
+
+	for i := 0; i < len(rCore); i++ {
+		a, _ := strconv.Atoi(rCore[i])
+		b, _ := strconv.Atoi(lCore[i])
 		if a > b {
-			return true, version
+			return 1
 		}
 		if a < b {
-			return false, version
+			return -1
 		}
 	}
-	return false, version
+
+	switch {
+	case rPre == "" && lPre == "":
+		return 0
+	case rPre == "":
+		return 1
+	case lPre == "":
+		return -1
+	default:
+		return comparePreRelease(rPre, lPre)
+	}
+}
+
+func splitVersion(v string) ([]string, string) {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(v, "v")
+	v = strings.TrimPrefix(v, "V")
+	if idx := strings.IndexByte(v, '+'); idx != -1 {
+		v = v[:idx]
+	}
+	parts := strings.SplitN(v, "-", 2)
+	core := strings.Split(parts[0], ".")
+	pre := ""
+	if len(parts) == 2 {
+		pre = parts[1]
+	}
+	return core, pre
+}
+
+func comparePreRelease(rPre, lPre string) int {
+	rParts := strings.Split(rPre, ".")
+	lParts := strings.Split(lPre, ".")
+
+	minLen := len(rParts)
+	if len(lParts) < minLen {
+		minLen = len(lParts)
+	}
+
+	for i := 0; i < minLen; i++ {
+		rNum, rErr := strconv.Atoi(rParts[i])
+		lNum, lErr := strconv.Atoi(lParts[i])
+		if rErr == nil && lErr == nil && rNum >= 0 && lNum >= 0 {
+			if rNum > lNum {
+				return 1
+			}
+			if rNum < lNum {
+				return -1
+			}
+			continue
+		}
+		if rParts[i] > lParts[i] {
+			return 1
+		}
+		if rParts[i] < lParts[i] {
+			return -1
+		}
+	}
+
+	if len(rParts) > len(lParts) {
+		return 1
+	}
+	if len(rParts) < len(lParts) {
+		return -1
+	}
+	return 0
 }

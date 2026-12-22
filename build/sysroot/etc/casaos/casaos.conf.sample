@@ -14,8 +14,10 @@ UserDataPath = /var/lib/casaos/conf
 
 [server]
 RunMode = release
-ServerApi = https://api.casaos.io/casaos-api
-Handshake = socket.casaos.io
+VersionUrl =
+UpdateBaseUrl =
+UpdateInsecureLan = false
+NewsUrl =
 Token = 
 USBAutoMount =
 

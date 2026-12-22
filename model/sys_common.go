@@ -19,13 +19,17 @@ type SysInfoModel struct {
 
 // 服务配置
 type ServerModel struct {
-	HttpPort     string
-	RunMode      string
-	ServerApi    string
-	LockAccount  bool
-	Token        string
-	USBAutoMount string
-	UpdateUrl    string
+	HttpPort          string
+	RunMode           string
+	ServerApi         string
+	VersionUrl        string
+	UpdateBaseUrl     string
+	UpdateInsecureLan bool
+	NewsUrl           string
+	LockAccount       bool
+	Token             string
+	USBAutoMount      string
+	UpdateUrl         string
 }
 
 // 服务配置
