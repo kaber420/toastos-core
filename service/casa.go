@@ -20,6 +20,7 @@ var versionCache = ondemand.NewCache[model.Version](20*time.Minute, fetchCasaosV
 type CasaService interface {
 	GetCasaosVersion() model.Version
 	GetNews() []NewsItem
+	GetRecommendedApps() RecommendedAppsFeed
 }
 
 type casaService struct{}

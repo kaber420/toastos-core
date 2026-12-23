@@ -25,7 +25,8 @@ type ServerModel struct {
 	VersionUrl        string
 	UpdateBaseUrl     string
 	UpdateInsecureLan bool
-	NewsUrl           string
+	NewsUrl            string
+	RecommendedAppsUrl string
 	LockAccount       bool
 	Token             string
 	USBAutoMount      string

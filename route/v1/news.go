@@ -18,3 +18,15 @@ func GetSystemNews(ctx echo.Context) error {
 		Data:    service.MyService.Casa().GetNews(),
 	})
 }
+
+// @Tags sys
+// @Security ApiKeyAuth
+// @Success 200 {string} string "ok"
+// @Router /sys/recommended-apps [get]
+func GetSystemRecommendedApps(ctx echo.Context) error {
+	return ctx.JSON(common_err.SUCCESS, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    service.MyService.Casa().GetRecommendedApps(),
+	})
+}
