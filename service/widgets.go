@@ -1106,16 +1106,13 @@ func computeDockerRAMUsage(statsBody []byte) (usedBytes, limitBytes float64) {
 	return usedBytes, limitBytes
 }
 
-func computeDockerCPUPercent(cpuTotal, sysTotal, preCPU, preSys, onlineCPUs float64) float64 {
-	if onlineCPUs <= 0 {
-		onlineCPUs = 1
-	}
+func computeDockerCPUPercent(cpuTotal, sysTotal, preCPU, preSys float64) float64 {
 	cpuDelta := cpuTotal - preCPU
 	sysDelta := sysTotal - preSys
 	if cpuDelta <= 0 || sysDelta <= 0 {
 		return 0
 	}
-	pct := (cpuDelta / sysDelta) * onlineCPUs * 100.0
+	pct := (cpuDelta / sysDelta) * 100.0
 	if pct > 100 {
 		pct = 100
 	}
@@ -1167,10 +1164,6 @@ func (m *WidgetsManager) collectDocker(cfg WidgetConfig, now int64, saveHist boo
 					preCPU := gjson.GetBytes(statsBody, "precpu_stats.cpu_usage.total_usage").Float()
 					sysTotal := gjson.GetBytes(statsBody, "cpu_stats.system_cpu_usage").Float()
 					preSys := gjson.GetBytes(statsBody, "precpu_stats.system_cpu_usage").Float()
-					onlineCPUs := gjson.GetBytes(statsBody, "cpu_stats.online_cpus").Float()
-					if onlineCPUs <= 0 {
-						onlineCPUs = float64(len(gjson.GetBytes(statsBody, "cpu_stats.cpu_usage.percpu_usage").Array()))
-					}
 
 					// Fallback to previous stored sample when Docker omits precpu_stats.
 					if preSys <= 0 || sysTotal <= preSys {
@@ -1186,7 +1179,7 @@ func (m *WidgetsManager) collectDocker(cfg WidgetConfig, now int64, saveHist boo
 					m.prevCPU[resolved] = dockerCPUSample{cpuTotal: cpuTotal, sysTotal: sysTotal}
 					m.mu.Unlock()
 
-					vals["cpu"] = computeDockerCPUPercent(cpuTotal, sysTotal, preCPU, preSys, onlineCPUs)
+					vals["cpu"] = computeDockerCPUPercent(cpuTotal, sysTotal, preCPU, preSys)
 
 					memUsed, memLimit := computeDockerRAMUsage(statsBody)
 					vals["ram_mb"] = memUsed / (1024 * 1024)

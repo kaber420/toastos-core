@@ -233,9 +233,9 @@ func TestWidgetsDockerStatsHelpersAndSystemType(t *testing.T) {
 		t.Fatalf("unexpected RAM cache subtraction: used=%v limit=%v", used, limit)
 	}
 
-	cpuPct := computeDockerCPUPercent(250, 1000, 150, 500, 2)
-	if cpuPct != 40 {
-		t.Fatalf("expected 40%% CPU, got %v", cpuPct)
+	cpuPct := computeDockerCPUPercent(250, 1000, 150, 500)
+	if cpuPct != 20 {
+		t.Fatalf("expected 20%% CPU, got %v", cpuPct)
 	}
 
 	mgr := NewWidgetsManager(filepath.Join(t.TempDir(), "widgets.json"))
