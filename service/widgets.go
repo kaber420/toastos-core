@@ -31,9 +31,10 @@ import (
 const (
 	widgetTimeout     = 4 * time.Second
 	widgetMaxBytes    = 256 << 10
-	widgetMinRefresh  = 10
+	widgetMinRefresh  = 3
 	widgetMaxRefresh  = 3600
 	widgetDefRefresh  = 30
+	widgetFastRefresh = 5
 	widgetMaxHistory  = 20
 	widgetMaxFields   = 30
 	widgetConcurrency = 4
@@ -144,6 +145,18 @@ type widgetsStoreFile struct {
 	Widgets []WidgetConfig `json:"widgets"`
 }
 
+type dockerCPUSample struct {
+	cpuTotal float64
+	sysTotal float64
+}
+
+type DockerContainerInfo struct {
+	Name    string `json:"name"`
+	Project string `json:"project,omitempty"`
+	State   string `json:"state"`
+	Image   string `json:"image,omitempty"`
+}
+
 type WidgetsManager struct {
 	mu      sync.RWMutex
 	path    string
@@ -151,6 +164,7 @@ type WidgetsManager struct {
 	widgets []WidgetConfig
 	caches  map[string]*ondemand.Cache[WidgetData]
 	history map[string][]float64
+	prevCPU map[string]dockerCPUSample
 }
 
 var Widgets = NewWidgetsManager("")
@@ -160,6 +174,7 @@ func NewWidgetsManager(filePath string) *WidgetsManager {
 		path:    filePath,
 		caches:  make(map[string]*ondemand.Cache[WidgetData]),
 		history: make(map[string][]float64),
+		prevCPU: make(map[string]dockerCPUSample),
 	}
 }
 
@@ -276,7 +291,11 @@ func normalizeWidgetConfig(c *WidgetConfig, requireID bool) error {
 	}
 
 	if c.RefreshSec == 0 {
-		c.RefreshSec = widgetDefRefresh
+		if c.Type == "system" || c.Type == "docker" {
+			c.RefreshSec = widgetFastRefresh
+		} else {
+			c.RefreshSec = widgetDefRefresh
+		}
 	}
 	if c.RefreshSec < widgetMinRefresh {
 		c.RefreshSec = widgetMinRefresh
@@ -291,6 +310,8 @@ func normalizeWidgetConfig(c *WidgetConfig, requireID bool) error {
 	}
 
 	switch c.Type {
+	case "system":
+		// Uses native ToastOS UtilizationHub + disk stats; no target URL required.
 	case "host":
 		if c.ProbeMode != "tcp" {
 			c.ProbeMode = "http"
@@ -595,6 +616,12 @@ func (m *WidgetsManager) TestWidget(req WidgetTestRequest) (WidgetTestResponse, 
 func (m *WidgetsManager) collectWidget(cfg WidgetConfig, saveHist bool) (WidgetData, []string) {
 	now := time.Now().Unix()
 	switch cfg.Type {
+	case "system":
+		return m.collectSystem(cfg, now, saveHist), []string{
+			"cpu_percent", "cpu_temp", "cpu_cores",
+			"ram_percent", "ram_used_gb", "ram_total_gb",
+			"disk_percent", "disk_used_gb", "disk_total_gb",
+		}
 	case "host":
 		return m.collectHost(cfg, now), []string{"status", "latency_ms", "http_status"}
 	case "custom_api":
@@ -603,6 +630,64 @@ func (m *WidgetsManager) collectWidget(cfg WidgetConfig, saveHist bool) (WidgetD
 		return m.collectDocker(cfg, now, saveHist), []string{"status", "cpu", "ram_percent", "ram_mb", "uptime"}
 	default:
 		return WidgetData{ID: cfg.ID, Status: "error", Error: "unsupported type", UpdatedAt: now}, nil
+	}
+}
+
+func asFloat(v interface{}) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case float32:
+		return float64(x)
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case uint64:
+		return float64(x)
+	default:
+		return 0
+	}
+}
+
+func (m *WidgetsManager) collectSystem(cfg WidgetConfig, now int64, saveHist bool) WidgetData {
+	vals := map[string]interface{}{
+		"cpu_percent":   float64(0),
+		"cpu_temp":      float64(0),
+		"cpu_cores":     float64(0),
+		"ram_percent":   float64(0),
+		"ram_used_gb":   float64(0),
+		"ram_total_gb":  float64(0),
+		"disk_percent":  float64(0),
+		"disk_used_gb":  float64(0),
+		"disk_total_gb": float64(0),
+	}
+
+	if MyService != nil {
+		snap := Utilization.GetSnapshot()
+		if cpuMap, ok := snap["cpu"].(map[string]interface{}); ok {
+			vals["cpu_percent"] = asFloat(cpuMap["percent"])
+			vals["cpu_temp"] = asFloat(cpuMap["temperature"])
+			vals["cpu_cores"] = asFloat(cpuMap["num"])
+		}
+		if memMap, ok := snap["mem"].(map[string]interface{}); ok {
+			vals["ram_percent"] = asFloat(memMap["usedPercent"])
+			vals["ram_used_gb"] = asFloat(memMap["used"]) / (1024 * 1024 * 1024)
+			vals["ram_total_gb"] = asFloat(memMap["total"]) / (1024 * 1024 * 1024)
+		}
+		if d := MyService.System().GetDiskInfo(); d != nil {
+			vals["disk_percent"] = d.UsedPercent
+			vals["disk_used_gb"] = float64(d.Used) / (1024 * 1024 * 1024)
+			vals["disk_total_gb"] = float64(d.Total) / (1024 * 1024 * 1024)
+		}
+	}
+
+	blocks := m.buildBlocksFromMap(cfg, vals, saveHist)
+	return WidgetData{
+		ID:        cfg.ID,
+		Status:    overallStatus(blocks),
+		UpdatedAt: now,
+		Blocks:    blocks,
 	}
 }
 
@@ -942,9 +1027,105 @@ func formatUptime(startedAt string) string {
 	return fmt.Sprintf("%dm", mins)
 }
 
+func (m *WidgetsManager) ListDockerContainers() ([]DockerContainerInfo, error) {
+	client := dockerHTTPClient()
+	resp, err := client.Get("http://docker/containers/json?all=1")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("docker list HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, widgetMaxBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out []DockerContainerInfo
+	gjson.ParseBytes(body).ForEach(func(_, c gjson.Result) bool {
+		name := strings.TrimPrefix(c.Get("Names.0").String(), "/")
+		if name == "" {
+			return true
+		}
+		out = append(out, DockerContainerInfo{
+			Name:    name,
+			Project: c.Get(`Labels.com\.docker\.compose\.project`).String(),
+			State:   c.Get("State").String(),
+			Image:   c.Get("Image").String(),
+		})
+		return true
+	})
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out, nil
+}
+
+func (m *WidgetsManager) resolveDockerContainer(target string) string {
+	target = strings.TrimPrefix(strings.TrimSpace(target), "/")
+	if target == "" {
+		return target
+	}
+	list, err := m.ListDockerContainers()
+	if err != nil {
+		return target
+	}
+	lower := strings.ToLower(target)
+	for _, c := range list {
+		if strings.ToLower(c.Name) == lower {
+			return c.Name
+		}
+	}
+	for _, c := range list {
+		if c.Project != "" && strings.ToLower(c.Project) == lower {
+			return c.Name
+		}
+	}
+	for _, c := range list {
+		if strings.HasPrefix(strings.ToLower(c.Name), lower) {
+			return c.Name
+		}
+	}
+	return target
+}
+
+func computeDockerRAMUsage(statsBody []byte) (usedBytes, limitBytes float64) {
+	usage := gjson.GetBytes(statsBody, "memory_stats.usage").Float()
+	limitBytes = gjson.GetBytes(statsBody, "memory_stats.limit").Float()
+	cache := gjson.GetBytes(statsBody, "memory_stats.stats.inactive_file").Float()
+	if cache == 0 {
+		cache = gjson.GetBytes(statsBody, "memory_stats.stats.cache").Float()
+	}
+	if cache == 0 {
+		cache = gjson.GetBytes(statsBody, "memory_stats.stats.total_inactive_file").Float()
+	}
+	usedBytes = usage - cache
+	if usedBytes < 0 {
+		usedBytes = 0
+	}
+	return usedBytes, limitBytes
+}
+
+func computeDockerCPUPercent(cpuTotal, sysTotal, preCPU, preSys, onlineCPUs float64) float64 {
+	if onlineCPUs <= 0 {
+		onlineCPUs = 1
+	}
+	cpuDelta := cpuTotal - preCPU
+	sysDelta := sysTotal - preSys
+	if cpuDelta <= 0 || sysDelta <= 0 {
+		return 0
+	}
+	pct := (cpuDelta / sysDelta) * onlineCPUs * 100.0
+	if pct > 100 {
+		pct = 100
+	}
+	return pct
+}
+
 func (m *WidgetsManager) collectDocker(cfg WidgetConfig, now int64, saveHist bool) WidgetData {
 	client := dockerHTTPClient()
-	escaped := url.PathEscape(cfg.Container)
+	resolved := m.resolveDockerContainer(cfg.Container)
+	escaped := url.PathEscape(resolved)
 
 	inspectResp, err := client.Get("http://docker/containers/" + escaped + "/json")
 	if err != nil {
@@ -952,7 +1133,7 @@ func (m *WidgetsManager) collectDocker(cfg WidgetConfig, now int64, saveHist boo
 	}
 	defer inspectResp.Body.Close()
 	if inspectResp.StatusCode == http.StatusNotFound {
-		return WidgetData{ID: cfg.ID, Status: "error", Error: "container not found", UpdatedAt: now}
+		return WidgetData{ID: cfg.ID, Status: "error", Error: "container not found: " + resolved, UpdatedAt: now}
 	}
 	if inspectResp.StatusCode != http.StatusOK {
 		return WidgetData{ID: cfg.ID, Status: "error", Error: fmt.Sprintf("docker HTTP %d", inspectResp.StatusCode), UpdatedAt: now}
@@ -990,23 +1171,27 @@ func (m *WidgetsManager) collectDocker(cfg WidgetConfig, now int64, saveHist boo
 					if onlineCPUs <= 0 {
 						onlineCPUs = float64(len(gjson.GetBytes(statsBody, "cpu_stats.cpu_usage.percpu_usage").Array()))
 					}
-					if onlineCPUs <= 0 {
-						onlineCPUs = 1
-					}
-					cpuDelta := cpuTotal - preCPU
-					sysDelta := sysTotal - preSys
-					if cpuDelta > 0 && sysDelta > 0 {
-						pct := (cpuDelta / sysDelta) * onlineCPUs * 100.0
-						if pct > 100 {
-							pct = 100
+
+					// Fallback to previous stored sample when Docker omits precpu_stats.
+					if preSys <= 0 || sysTotal <= preSys {
+						m.mu.RLock()
+						prev, hasPrev := m.prevCPU[resolved]
+						m.mu.RUnlock()
+						if hasPrev {
+							preCPU = prev.cpuTotal
+							preSys = prev.sysTotal
 						}
-						vals["cpu"] = pct
 					}
-					memUsage := gjson.GetBytes(statsBody, "memory_stats.usage").Float()
-					memLimit := gjson.GetBytes(statsBody, "memory_stats.limit").Float()
-					vals["ram_mb"] = memUsage / (1024 * 1024)
+					m.mu.Lock()
+					m.prevCPU[resolved] = dockerCPUSample{cpuTotal: cpuTotal, sysTotal: sysTotal}
+					m.mu.Unlock()
+
+					vals["cpu"] = computeDockerCPUPercent(cpuTotal, sysTotal, preCPU, preSys, onlineCPUs)
+
+					memUsed, memLimit := computeDockerRAMUsage(statsBody)
+					vals["ram_mb"] = memUsed / (1024 * 1024)
 					if memLimit > 0 {
-						vals["ram_percent"] = (memUsage / memLimit) * 100.0
+						vals["ram_percent"] = (memUsed / memLimit) * 100.0
 					}
 				}
 			}
@@ -1073,7 +1258,7 @@ func (m *WidgetsManager) RunAction(widgetID, blockID string) (string, error) {
 		}
 		client := dockerHTTPClient()
 		client.Timeout = 10 * time.Second
-		escaped := url.PathEscape(cfg.Container)
+		escaped := url.PathEscape(m.resolveDockerContainer(cfg.Container))
 		resp, err := client.Post("http://docker/containers/"+escaped+"/"+action, "application/json", nil)
 		if err != nil {
 			return "", err

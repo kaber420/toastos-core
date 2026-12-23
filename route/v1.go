@@ -73,6 +73,7 @@ func InitV1Router() http.Handler {
 			v1WidgetsGroup.DELETE("/:id", v1.DeleteWidget)
 			v1WidgetsGroup.POST("/test", v1.PostWidgetTest)
 			v1WidgetsGroup.GET("/data", v1.GetWidgetsData)
+			v1WidgetsGroup.GET("/containers", v1.GetWidgetContainers)
 			v1WidgetsGroup.POST("/:id/action/:blockId", v1.PostWidgetAction)
 		}
 

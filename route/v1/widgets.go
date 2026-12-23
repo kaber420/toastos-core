@@ -149,3 +149,18 @@ func PostWidgetAction(ctx echo.Context) error {
 		Data:    result,
 	})
 }
+
+func GetWidgetContainers(ctx echo.Context) error {
+	list, err := service.Widgets.ListDockerContainers()
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, model.Result{
+			Success: http.StatusInternalServerError,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(common_err.SUCCESS, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    list,
+	})
+}

@@ -225,3 +225,34 @@ func TestWidgetsListCarouselAndButtonAction(t *testing.T) {
 		t.Fatalf("unexpected action result: res=%s calls=%d auth=%s method=%s", res, actionCalled, gotAuth, gotMethod)
 	}
 }
+
+func TestWidgetsDockerStatsHelpersAndSystemType(t *testing.T) {
+	stats := []byte(`{"memory_stats":{"usage":524288000,"limit":1048576000,"stats":{"inactive_file":104857600}}}`)
+	used, limit := computeDockerRAMUsage(stats)
+	if used != 419430400 || limit != 1048576000 {
+		t.Fatalf("unexpected RAM cache subtraction: used=%v limit=%v", used, limit)
+	}
+
+	cpuPct := computeDockerCPUPercent(250, 1000, 150, 500, 2)
+	if cpuPct != 40 {
+		t.Fatalf("expected 40%% CPU, got %v", cpuPct)
+	}
+
+	mgr := NewWidgetsManager(filepath.Join(t.TempDir(), "widgets.json"))
+	w, err := mgr.Create(WidgetConfig{
+		Title: "Host Telemetry",
+		Size:  "2x2",
+		Type:  "system",
+		Blocks: []WidgetBlock{
+			{ID: "cpu", Type: "gauge", Label: "CPU", Field: "cpu_percent", Unit: "%", Span: 1},
+			{ID: "ram", Type: "gauge", Label: "RAM", Field: "ram_percent", Unit: "%", Span: 1},
+			{ID: "disk", Type: "bar", Label: "Disk", Field: "disk_percent", Unit: "%", Span: 2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create system widget failed: %v", err)
+	}
+	if w.RefreshSec != widgetFastRefresh {
+		t.Fatalf("expected default fast refresh %ds for system widget, got %ds", widgetFastRefresh, w.RefreshSec)
+	}
+}
