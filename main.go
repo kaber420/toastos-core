@@ -121,6 +121,7 @@ func main() {
 	}
 	routers := []string{
 		"/v1/sys",
+		"/v1/widgets",
 		"/v1/port",
 		"/v1/file",
 		"/v1/folder",

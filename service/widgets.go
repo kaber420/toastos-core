@@ -46,14 +46,30 @@ var (
 )
 
 type WidgetBlock struct {
-	ID        string   `json:"id"`
-	Type      string   `json:"type"` // stat | gauge | bar | sparkline
-	Label     string   `json:"label"`
-	Field     string   `json:"field"`
-	Unit      string   `json:"unit,omitempty"`
-	Span      int      `json:"span"` // 1 or 2
-	WarnAbove *float64 `json:"warn_above,omitempty"`
-	CritAbove *float64 `json:"crit_above,omitempty"`
+	ID           string   `json:"id"`
+	Type         string   `json:"type"` // stat | gauge | bar | sparkline | list | carousel | button
+	Label        string   `json:"label"`
+	Field        string   `json:"field"`
+	Unit         string   `json:"unit,omitempty"`
+	Span         int      `json:"span"` // 1 or 2
+	WarnAbove    *float64 `json:"warn_above,omitempty"`
+	CritAbove    *float64 `json:"crit_above,omitempty"`
+	LabelField   string   `json:"label_field,omitempty"`
+	ValueField   string   `json:"value_field,omitempty"`
+	SubField     string   `json:"sub_field,omitempty"`
+	Limit        int      `json:"limit,omitempty"`
+	ActionMethod string   `json:"action_method,omitempty"`
+	ActionURL    string   `json:"action_url,omitempty"`
+	ActionBody   string   `json:"action_body,omitempty"`
+	DockerAction string   `json:"docker_action,omitempty"`
+	Confirm      bool     `json:"confirm,omitempty"`
+}
+
+type WidgetListItem struct {
+	Label    string `json:"label"`
+	Value    string `json:"value,omitempty"`
+	Sub      string `json:"sub,omitempty"`
+	Severity string `json:"severity"`
 }
 
 type WidgetConfig struct {
@@ -93,15 +109,17 @@ type WidgetPublic struct {
 }
 
 type WidgetBlockValue struct {
-	ID       string    `json:"id"`
-	Type     string    `json:"type"`
-	Label    string    `json:"label"`
-	Value    string    `json:"value"`
-	Numeric  *float64  `json:"numeric,omitempty"`
-	Unit     string    `json:"unit,omitempty"`
-	Span     int       `json:"span"`
-	Severity string    `json:"severity"` // ok | warn | crit | muted
-	History  []float64 `json:"history,omitempty"`
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Label    string           `json:"label"`
+	Value    string           `json:"value"`
+	Numeric  *float64         `json:"numeric,omitempty"`
+	Unit     string           `json:"unit,omitempty"`
+	Span     int              `json:"span"`
+	Severity string           `json:"severity"` // ok | warn | crit | muted
+	History  []float64        `json:"history,omitempty"`
+	Items    []WidgetListItem `json:"items,omitempty"`
+	Confirm  bool             `json:"confirm,omitempty"`
 }
 
 type WidgetData struct {
@@ -322,15 +340,47 @@ func normalizeWidgetConfig(c *WidgetConfig, requireID bool) error {
 			b.ID = fmt.Sprintf("b%d", i+1)
 		}
 		switch b.Type {
-		case "stat", "gauge", "bar", "sparkline":
+		case "stat", "gauge", "bar", "sparkline", "list", "carousel", "button":
 		default:
 			b.Type = "stat"
 		}
 		b.Label = strings.TrimSpace(b.Label)
 		b.Field = strings.TrimSpace(b.Field)
 		b.Unit = strings.TrimSpace(b.Unit)
+		b.LabelField = strings.TrimSpace(b.LabelField)
+		b.ValueField = strings.TrimSpace(b.ValueField)
+		b.SubField = strings.TrimSpace(b.SubField)
+		b.ActionURL = strings.TrimSpace(b.ActionURL)
+		b.ActionMethod = strings.ToUpper(strings.TrimSpace(b.ActionMethod))
+		b.DockerAction = strings.ToLower(strings.TrimSpace(b.DockerAction))
+		if b.Type == "list" || b.Type == "carousel" {
+			if b.Limit <= 0 {
+				b.Limit = 5
+			}
+			if b.Limit > 20 {
+				b.Limit = 20
+			}
+		}
+		if b.Type == "button" {
+			if c.Type == "custom_api" {
+				if !isValidHTTPURL(b.ActionURL) {
+					return fmt.Errorf("%w: button action_url must be a valid http/https url", ErrWidgetInvalid)
+				}
+				switch b.ActionMethod {
+				case http.MethodPost, http.MethodPut, http.MethodDelete:
+				default:
+					b.ActionMethod = http.MethodPost
+				}
+			} else if c.Type == "docker" {
+				switch b.DockerAction {
+				case "restart", "start", "stop":
+				default:
+					b.DockerAction = "restart"
+				}
+			}
+		}
 		if b.Span != 1 && b.Span != 2 {
-			if b.Type == "bar" || b.Type == "sparkline" {
+			if b.Type == "bar" || b.Type == "sparkline" || b.Type == "list" || b.Type == "carousel" {
 				b.Span = 2
 			} else {
 				b.Span = 1
@@ -608,6 +658,13 @@ func (m *WidgetsManager) buildBlocksFromMap(cfg WidgetConfig, vals map[string]in
 			Value:    "—",
 			Severity: "muted",
 		}
+		if b.Type == "button" {
+			bv.Value = b.Label
+			bv.Confirm = b.Confirm
+			bv.Severity = "ok"
+			out = append(out, bv)
+			continue
+		}
 		if raw, ok := vals[b.Field]; ok {
 			switch v := raw.(type) {
 			case float64:
@@ -738,6 +795,56 @@ func (m *WidgetsManager) collectCustomAPI(cfg WidgetConfig, now int64, saveHist 
 			Value:    "—",
 			Severity: "muted",
 		}
+		if b.Type == "button" {
+			bv.Value = b.Label
+			bv.Confirm = b.Confirm
+			bv.Severity = "ok"
+			blocks = append(blocks, bv)
+			continue
+		}
+		if b.Type == "list" || b.Type == "carousel" {
+			var res gjson.Result
+			if b.Field == "" || b.Field == "." {
+				res = gjson.ParseBytes(body)
+			} else {
+				res = gjson.GetBytes(body, b.Field)
+			}
+			limit := b.Limit
+			if limit <= 0 {
+				limit = 5
+			}
+			items := make([]WidgetListItem, 0, limit)
+			worstSev := "ok"
+			if res.IsArray() {
+				res.ForEach(func(_, el gjson.Result) bool {
+					if len(items) >= limit {
+						return false
+					}
+					item := WidgetListItem{
+						Label:    extractItemString(el, b.LabelField),
+						Value:    extractItemString(el, b.ValueField),
+						Sub:      extractItemString(el, b.SubField),
+						Severity: "muted",
+					}
+					if item.Label == "" {
+						item.Label = el.String()
+					}
+					item.Severity = evalSeverity(b, nil, item.Value)
+					if item.Severity == "crit" {
+						worstSev = "crit"
+					} else if item.Severity == "warn" && worstSev != "crit" {
+						worstSev = "warn"
+					}
+					items = append(items, item)
+					return true
+				})
+			}
+			bv.Items = items
+			bv.Value = strconv.Itoa(len(items))
+			bv.Severity = worstSev
+			blocks = append(blocks, bv)
+			continue
+		}
 		if b.Field != "" {
 			res := gjson.GetBytes(body, b.Field)
 			if res.Exists() {
@@ -790,7 +897,9 @@ func collectJSONPaths(body []byte, limit int) []string {
 				}
 				if v.IsObject() {
 					walk(p, v, depth+1)
-				} else if !v.IsArray() {
+				} else if v.IsArray() {
+					paths = append(paths, p)
+				} else {
 					paths = append(paths, p)
 				}
 				return true
@@ -911,4 +1020,119 @@ func (m *WidgetsManager) collectDocker(cfg WidgetConfig, now int64, saveHist boo
 		UpdatedAt: now,
 		Blocks:    blocks,
 	}
+}
+
+func extractItemString(el gjson.Result, field string) string {
+	if field == "" {
+		return ""
+	}
+	r := el.Get(field)
+	if !r.Exists() {
+		return ""
+	}
+	return r.String()
+}
+
+func (m *WidgetsManager) RunAction(widgetID, blockID string) (string, error) {
+	m.mu.Lock()
+	if err := m.ensureLoadedLocked(); err != nil {
+		m.mu.Unlock()
+		return "", err
+	}
+	var cfg *WidgetConfig
+	for i := range m.widgets {
+		if m.widgets[i].ID == widgetID {
+			c := m.widgets[i]
+			cfg = &c
+			break
+		}
+	}
+	if cfg == nil {
+		m.mu.Unlock()
+		return "", ErrWidgetNotFound
+	}
+	var block *WidgetBlock
+	for i := range cfg.Blocks {
+		if cfg.Blocks[i].ID == blockID {
+			b := cfg.Blocks[i]
+			block = &b
+			break
+		}
+	}
+	cache := m.caches[widgetID]
+	m.mu.Unlock()
+
+	if block == nil || block.Type != "button" {
+		return "", fmt.Errorf("%w: action block not found", ErrWidgetInvalid)
+	}
+
+	if cfg.Type == "docker" {
+		action := block.DockerAction
+		if action != "restart" && action != "start" && action != "stop" {
+			action = "restart"
+		}
+		client := dockerHTTPClient()
+		client.Timeout = 10 * time.Second
+		escaped := url.PathEscape(cfg.Container)
+		resp, err := client.Post("http://docker/containers/"+escaped+"/"+action, "application/json", nil)
+		if err != nil {
+			return "", err
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return "", fmt.Errorf("docker %s failed: HTTP %d", action, resp.StatusCode)
+		}
+		if cache != nil {
+			cache.Invalidate()
+		}
+		return "ok", nil
+	}
+
+	if cfg.Type == "custom_api" {
+		if !isValidHTTPURL(block.ActionURL) {
+			return "", fmt.Errorf("%w: invalid action_url", ErrWidgetInvalid)
+		}
+		method := block.ActionMethod
+		if method != http.MethodPost && method != http.MethodPut && method != http.MethodDelete {
+			method = http.MethodPost
+		}
+		var bodyReader io.Reader
+		if strings.TrimSpace(block.ActionBody) != "" {
+			bodyReader = strings.NewReader(block.ActionBody)
+		}
+		req, err := http.NewRequest(method, block.ActionURL, bodyReader)
+		if err != nil {
+			return "", err
+		}
+		if bodyReader != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		switch cfg.AuthType {
+		case "bearer":
+			if cfg.Token != "" {
+				req.Header.Set("Authorization", "Bearer "+cfg.Token)
+			}
+		case "header":
+			if cfg.Token != "" {
+				req.Header.Set(cfg.AuthHeader, cfg.Token)
+			}
+		}
+		client := &http.Client{Timeout: 8 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
+		if cache != nil {
+			cache.Invalidate()
+		}
+		return fmt.Sprintf("HTTP %d", resp.StatusCode), nil
+	}
+
+	return "", fmt.Errorf("%w: actions not supported for widget type %s", ErrWidgetInvalid, cfg.Type)
 }

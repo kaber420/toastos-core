@@ -129,3 +129,23 @@ func GetWidgetsData(ctx echo.Context) error {
 		Data:    data,
 	})
 }
+
+func PostWidgetAction(ctx echo.Context) error {
+	id := ctx.Param("id")
+	blockID := ctx.Param("blockId")
+	result, err := service.Widgets.RunAction(id, blockID)
+	if err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, service.ErrWidgetNotFound) {
+			code = http.StatusNotFound
+		} else if errors.Is(err, service.ErrWidgetInvalid) {
+			code = http.StatusBadRequest
+		}
+		return ctx.JSON(code, model.Result{Success: code, Message: err.Error()})
+	}
+	return ctx.JSON(common_err.SUCCESS, model.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    result,
+	})
+}

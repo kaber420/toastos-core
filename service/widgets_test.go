@@ -162,3 +162,66 @@ func TestWidgetsHostHTTPProbe(t *testing.T) {
 		t.Fatalf("expected online ok, got %#v", wd)
 	}
 }
+
+func TestWidgetsListCarouselAndButtonAction(t *testing.T) {
+	var actionCalled int32
+	var gotAuth string
+	var gotMethod string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/action" {
+			atomic.AddInt32(&actionCalled, 1)
+			gotAuth = r.Header.Get("Authorization")
+			gotMethod = r.Method
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"alerts":[
+			{"name":"AP-1","status":"online","info":"5GHz"},
+			{"name":"AP-2","status":"offline","info":"No ping"},
+			{"name":"AP-3","status":"online","info":"2.4GHz"}
+		]}`))
+	}))
+	defer srv.Close()
+
+	mgr := NewWidgetsManager(filepath.Join(t.TempDir(), "widgets.json"))
+	w, err := mgr.Create(WidgetConfig{
+		Title:    "NMS Alerts",
+		Size:     "2x2",
+		Type:     "custom_api",
+		URL:      srv.URL,
+		AuthType: "bearer",
+		Token:    "tok-action",
+		Blocks: []WidgetBlock{
+			{ID: "lst", Type: "list", Label: "Alerts", Field: "alerts", LabelField: "name", ValueField: "status", SubField: "info", Limit: 2, Span: 2},
+			{ID: "car", Type: "carousel", Label: "Carousel", Field: "alerts", LabelField: "name", ValueField: "status", SubField: "info", Limit: 5, Span: 2},
+			{ID: "btn", Type: "button", Label: "Reload", ActionMethod: "POST", ActionURL: srv.URL + "/action", ActionBody: `{"force":true}`, Confirm: true, Span: 2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+
+	data, err := mgr.GetAllData()
+	if err != nil {
+		t.Fatalf("GetAllData failed: %v", err)
+	}
+	wd := data[w.ID]
+	if len(wd.Blocks[0].Items) != 2 || wd.Blocks[0].Items[1].Severity != "crit" {
+		t.Fatalf("unexpected list items: %#v", wd.Blocks[0].Items)
+	}
+	if len(wd.Blocks[1].Items) != 3 {
+		t.Fatalf("expected 3 carousel items, got %d", len(wd.Blocks[1].Items))
+	}
+	if !wd.Blocks[2].Confirm || wd.Blocks[2].Value != "Reload" {
+		t.Fatalf("unexpected button block: %#v", wd.Blocks[2])
+	}
+
+	res, err := mgr.RunAction(w.ID, "btn")
+	if err != nil {
+		t.Fatalf("RunAction failed: %v", err)
+	}
+	if res != "HTTP 200" || atomic.LoadInt32(&actionCalled) != 1 || gotAuth != "Bearer tok-action" || gotMethod != http.MethodPost {
+		t.Fatalf("unexpected action result: res=%s calls=%d auth=%s method=%s", res, actionCalled, gotAuth, gotMethod)
+	}
+}
