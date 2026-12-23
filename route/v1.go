@@ -65,6 +65,16 @@ func InitV1Router() http.Handler {
 	{
 		v1Group.GET("/recover/:type", v1.GetRecoverStorage)
 
+		v1WidgetsGroup := v1Group.Group("/widgets")
+		{
+			v1WidgetsGroup.GET("", v1.GetWidgets)
+			v1WidgetsGroup.POST("", v1.PostWidget)
+			v1WidgetsGroup.PUT("/:id", v1.PutWidget)
+			v1WidgetsGroup.DELETE("/:id", v1.DeleteWidget)
+			v1WidgetsGroup.POST("/test", v1.PostWidgetTest)
+			v1WidgetsGroup.GET("/data", v1.GetWidgetsData)
+		}
+
 		v1SysGroup := v1Group.Group("/sys")
 		v1SysGroup.Use()
 		{
